@@ -22,6 +22,7 @@ RUN apt-get update \
  && chown -R abook:abook /data
 COPY --from=build /out/abook-voice /usr/local/bin/abook-voice
 COPY configs/config.example.yaml /app/configs/config.yaml
+COPY models/ /app/models/
 USER abook
 WORKDIR /data
 ENV ABV_CONFIG=/app/configs/config.yaml

@@ -2,7 +2,8 @@
 listen: ":7878"
 hostLanIp: ""                 # your PC's LAN IP, used in the pairing QR (ABV_HOST_LAN_IP)
 databaseUrl: ""               # set by docker-compose (ABV_DATABASE_URL)
-modelsDir: /data/models
+modelsDir: /data/models       # model files (the models volume)
+manifestsDir: /app/models     # model.yaml manifests shipped in the image
 audioDir: /data/audio
 logLevel: info
 engine: fake                  # fake | sherpa (S3) | sidecar (S8)

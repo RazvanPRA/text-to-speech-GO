@@ -32,6 +32,7 @@ case "$cmd" in
   go)     tools go "$@" ;;
   sqlc)   tools sqlc "${@:-generate}" ;;
   e2e)    echo "e2e arrives in S6 (CLI client against the compose stack)"; exit 0 ;;
+  models) compose run --rm --no-deps server models "${@:-list}" ;;
   health) curl -fsS "http://127.0.0.1:7878/healthz"; echo ;;
   help|*)
     cat <<'EOF'
@@ -42,6 +43,7 @@ usage: ./dev.sh <command>
   go <args> | sqlc [generate|diff|vet]           run go or sqlc in the toolbox
   tools                                          rebuild the toolbox image
   e2e                                            end-to-end (S6)
+  models [list|fetch|verify] [id...]             manage voice models in the models volume
 EOF
     ;;
 esac
