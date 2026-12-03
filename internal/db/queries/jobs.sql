@@ -41,8 +41,11 @@ UPDATE jobs SET status = 'cancelled', updated_at = now()
 WHERE id = $1 AND status IN ('open', 'queued');
 
 -- name: CancelJobSentences :exec
-UPDATE sentences SET status = 'cancelled', text = NULL
-WHERE job_id = $1 AND status IN ('pending', 'synth');
+-- Unfinished sentences are cancelled; every sentence of the job loses its text.
+UPDATE sentences
+SET status = CASE WHEN status IN ('pending', 'synth') THEN 'cancelled' ELSE status END,
+    text = NULL
+WHERE job_id = $1;
 
 -- name: ListJobsByDevice :many
 SELECT * FROM jobs WHERE device_id = $1 ORDER BY created_at;

@@ -23,10 +23,13 @@ func (q *Queries) CancelJob(ctx context.Context, id string) (int64, error) {
 }
 
 const cancelJobSentences = `-- name: CancelJobSentences :exec
-UPDATE sentences SET status = 'cancelled', text = NULL
-WHERE job_id = $1 AND status IN ('pending', 'synth')
+UPDATE sentences
+SET status = CASE WHEN status IN ('pending', 'synth') THEN 'cancelled' ELSE status END,
+    text = NULL
+WHERE job_id = $1
 `
 
+// Unfinished sentences are cancelled; every sentence of the job loses its text.
 func (q *Queries) CancelJobSentences(ctx context.Context, jobID string) error {
 	_, err := q.db.Exec(ctx, cancelJobSentences, jobID)
 	return err
