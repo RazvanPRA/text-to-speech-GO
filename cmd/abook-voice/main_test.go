@@ -5,6 +5,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/RazvanPRA/text-to-speech-GO/internal/config"
 )
 
 func TestRunVersion(t *testing.T) {
@@ -47,5 +49,20 @@ func TestDefaultHealthURL(t *testing.T) {
 		if got := defaultHealthURL(in); got != want {
 			t.Errorf("%q: got %q want %q", in, got, want)
 		}
+	}
+}
+
+func TestBuildDepsEngines(t *testing.T) {
+	cfg := config.Default()
+	d, err := buildDeps(cfg)
+	if err != nil || d.model == nil || len(d.checks) != 1 {
+		t.Fatalf("fake: %+v %v", d, err)
+	}
+	if err := d.checks[0].Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Engine = "sherpa"
+	if _, err := buildDeps(cfg); err == nil {
+		t.Fatal("expected error for sherpa before S3")
 	}
 }

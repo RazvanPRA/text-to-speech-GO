@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/RazvanPRA/text-to-speech-GO/internal/config"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/engine"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/engine/fake"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/logging"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/server"
 )
@@ -60,11 +62,18 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 }
 
 type deps struct {
+	model  engine.Model
 	checks []server.Health
 }
 
-func buildDeps(_ config.Config) (deps, error) {
-	return deps{}, nil
+func buildDeps(cfg config.Config) (deps, error) {
+	switch cfg.Engine {
+	case string(engine.KindFake):
+		m := fake.New(fake.Options{})
+		return deps{model: m, checks: []server.Health{engine.HealthCheck{Model: m, Voice: "fake-a"}}}, nil
+	default:
+		return deps{}, fmt.Errorf("engine %q is not available yet (sherpa arrives in S3)", cfg.Engine)
+	}
 }
 
 // defaultHealthURL probes the port the server is configured to listen on.

@@ -199,7 +199,7 @@ data    []byte
 
 ## 6. Milestones
 
-Each milestone has **its own branch** (`s<N>-<name>`). Each step ends with a green `make check` (run in Docker: `go vet`, `golangci-lint`, `go test -race ./...`) and its own commit.
+Each milestone has **its own branch** (`s<N>-<name>`). Each step ends with a green `./dev.sh check` (run in Docker: `go vet`, `golangci-lint`, `go test -race ./...`) and its own commit.
 
 | Milestone | Branch | What it delivers | Done when |
 | --- | --- | --- | --- |
