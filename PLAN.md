@@ -1,0 +1,258 @@
+# abook-voice-server – Plan
+
+A Go server that runs on a PC on the home network. It generates text-to-speech with **any voice model** (Kokoro, Piper, Matcha, Kitten, XTTS, F5-TTS…) and streams the audio to the phone over a WebSocket. The first client is the ABook app. It sends the sentences of a chapter and puts the audio it receives into its prepared-audio cache, so the player doesn't change.
+
+## 0. Owner decisions, 2026-12-03 (they replace any older text below that conflicts with them)
+
+| Before | Now |
+| --- | --- |
+| A native binary on Windows | **Everything runs in Docker** (`docker compose up`). cgo builds inside a Linux build image. The host needs no gcc or Python. |
+| The server keeps no jobs or text | **PostgreSQL 17 (in Docker) is the database for the whole process**: devices, jobs, chapters, sentences, audio cache, deliveries. Sentence text is stored until the phone acks its chapter, then purged (`text = NULL`). Text never appears in logs. |
+| Per-sentence streaming; the client resends what is missing on reconnect | **Delivery is per chapter and resumable.** The phone submits a whole book, and the server works in the background through a Postgres queue (`SKIP LOCKED`). Each finished chapter is pushed over the WebSocket, with progress after each sentence. The server resends unacked chapters on reconnect and resumes work after a restart. |
+| Wire format `pcm16` only | `aac` (AAC-LC mono `.m4a`, written straight into the phone's `AudioCache`) is preferred, with `pcm16` as the fallback. |
+| mDNS discovery | Docker Desktop's bridge network can't announce mDNS, so pairing uses a QR code or a manual entry of `HOST_LAN_IP`. mDNS stays optional for a native run. |
+| GPU is a risk | Optional compose profile `gpu` (a CUDA image of sherpa-onnx, NVIDIA through WSL2; the PC has an RTX 4050). |
+| The ABook client is unspecified | **Native Kotlin** (OkHttp WebSocket inside `AbookTts`, writing to `AudioCache`). JavaScript only gets status and progress events. |
+
+The milestones in §6 and the protocol in §4 have been updated to match. Git rules are in `CLAUDE.md`.
+
+## 1. Goal and scope
+
+**Goal**
+- Prepare a whole book 5–20× faster than on the phone (on the owner's phone, Kokoro is slower than speech).
+- Support any voice model, added through a manifest file, with no change to the protocol or the phone.
+- Ship one Go binary: `abook-voice serve | models | say | bench`.
+
+**Out of scope**
+- The cloud. The server listens on the LAN only. It never sends text out and uses no external API keys.
+- Accounts and multiple users. There is one owner, paired with a token.
+- Storing books. The server receives sentences, not PDFs, and keeps the text only until the phone acks the chapter (see §0).
+
+## 2. Decisions
+
+1. **Go 1.26 with cgo, built inside Docker.** The CLI uses stdlib `flag` with a small dispatcher (no cobra). Nested commands such as `models list|fetch|verify` dispatch the same way. Native synthesis goes through [sherpa-onnx-go](https://github.com/k2-fsa/sherpa-onnx-go), which covers Kokoro, Piper/VITS, Matcha, Kitten and the other ONNX models in sherpa-onnx. The version is pinned to **1.13.8**, the same as the app (2.x dropped espeak-ng, which Piper needs).
+2. **"Any model" means one engine interface with these adapters:**
+   - `sherpa`: in process, through cgo. This is the fast path and the default.
+   - `sidecar`: a separate process (usually Python) that implements `proto/engine.proto` over gRPC. This is how models that exist only in PyTorch come in: XTTS-v2, F5-TTS, StyleTTS2, Chatterbox, Orpheus…
+   - `command`: runs an executable that reads text on stdin and writes WAV on stdout (for example `piper`). Handy for quick tests.
+   - `openai-http` (optional): any **local** server with `/v1/audio/speech` (for example Kokoro-FastAPI). The URL is accepted only if it points to localhost or a private IP.
+
+   `onnxruntime_go` is not used directly: each model needs its own front end (phonemizer, tokenizer), and sherpa-onnx already has it.
+3. **The wire format is PCM16 mono at the model's rate** (Kokoro at 24 kHz is 48 KB/s). A 10-hour book is ~1.7 GB, a few minutes over Wi-Fi. The phone converts to AAC anyway (`AudioCache.store` → `AacCodec`). FLAC and Opus can come later, negotiated in `hello`.
+4. **Synthesis always runs at speed 1.0.** Speed and pitch are applied at playback, on the phone (ABook M6, decision 4). The server never receives a speed, so the audio stays valid whenever the speed changes.
+5. **Text never appears in the logs.** The books are copyrighted, so only hashes and lengths are logged. The server cache is keyed by a hash. The text lives only in Postgres (`sentences.text`) until its chapter is acked, then it is purged (§0).
+6. **Every model has an exact signature.** The manifest holds a URL and a SHA-256 for each file, and `models fetch` refuses any mismatch (as `npm run tts:model` does).
+7. **Parity with the phone is checked, not assumed.** A different onnxruntime build (another CPU, a GPU) can produce small sample differences. The parity test compares the RMS of the difference against a threshold, not byte for byte.
+
+## 3. Architecture
+
+```
+cmd/abook-voice/          main: serve, models (list|fetch|verify), say, bench
+internal/engine/          the Engine interface, Registry, types (Voice, Request, Chunk)
+internal/engine/sherpa/   sherpa-onnx-go adapter (Kokoro, Piper, Matcha, Kitten…)
+internal/engine/sidecar/  gRPC client for proto/engine.proto
+internal/engine/command/  subprocess stdin → WAV
+internal/engine/openaihttp/ local server compatible with /v1/audio/speech
+internal/engine/fake/     test engine (a sine wave, length proportional to the text)
+internal/models/          YAML manifest, fetch, SHA-256 check, model directory
+internal/audio/           float32 ↔ PCM16, resampling, WAV, (later FLAC/Opus), normalization
+internal/scheduler/       Postgres-backed queue workers, priorities, retries, cancel (asks internal/engine for a model instance)
+internal/cache/           content-addressed disk cache with an LRU cap
+internal/protocol/        JSON messages + binary frames, versioned (v1)
+internal/server/          WebSocket /v1/ws, HTTP /v1/*, /healthz, /metrics
+internal/auth/            pairing (code/QR), token, constant-time comparison
+internal/discovery/       (optional, native run only) mDNS announcement _abook-voice._tcp
+internal/db/              pgx pool, goose migrations, sqlc queries
+internal/store/           JobStore, CacheStore, DeviceStore (Postgres + in-memory fakes)
+proto/engine.proto        the sidecar contract
+sidecars/python/          adapter skeleton + an example (XTTS or F5-TTS)
+models/<id>/model.yaml    manifests (model files are never committed)
+configs/config.example.yaml
+docs/protocol.md          the protocol specification (source of truth for clients)
+```
+
+### The engine interface
+
+```go
+type Engine interface {
+    Info() EngineInfo                       // id, kind, version
+    Load(ctx context.Context, m models.Manifest) (Model, error)
+}
+
+type Model interface {
+    Voices() []Voice                        // key, name, languages, sampleRate
+    Synthesize(ctx context.Context, r Request) (Audio, error)
+    Close() error
+}
+
+type Request struct {
+    Voice string                            // "af_heart", "lessac", "ref:alice" (cloning)
+    Text  string
+    Lang  string                            // "en-US"
+    Extra map[string]string                 // model-specific options, from the manifest
+}
+
+type Audio struct {
+    Samples    []float32                    // mono, [-1, 1]
+    SampleRate int
+}
+```
+
+A model is used by one thread at a time, like `ModelHost.use` in the app. Parallelism comes from **several instances** of the same model (`instances` in the config), each with `num_threads` threads. **The instance pool belongs to `internal/engine`** (the Registry hands out an instance with `Acquire(ctx, model)` and takes it back with `Release`). The scheduler only claims work and calls `Acquire`.
+
+### A model manifest (`models/kokoro-v1_0-int8/model.yaml`)
+
+```yaml
+id: kokoro-v1_0-int8
+engine: sherpa
+kind: kokoro
+version: "1.0"
+license: Apache-2.0
+sampleRate: 24000
+languages: [en-US]
+files:
+  - path: model.int8.onnx
+    url: "<pinned in S2: the v1.0 multi-lang int8 archive, not v0_19, whose 11 speakers have different sids>"
+    sha256: "<to fill in>"
+  # voices.bin, tokens.txt, espeak-ng-data/ ...
+voices:
+  - { key: af_heart,   sid: 3,  name: "Kokoro · Heart" }
+  - { key: af_bella,   sid: 2,  name: "Kokoro · Bella" }
+  - { key: am_michael, sid: 16, name: "Kokoro · Michael" }
+  - { key: am_fenrir,  sid: 14, name: "Kokoro · Fenrir" }
+defaults: { instances: 2, numThreads: 4, provider: cpu }
+```
+
+The voice keys and `sid`s are the ones in ABook's `NeuralModels.kt`, so the audio lands in the same folder (`<model>-<speaker>`).
+
+### Scheduler
+
+- Three priorities: **`now`** (the next sentence to play), **`soon`** (the prefetch window) and **`prepare`** (the rest of the book). A `now` request jumps ahead of `prepare` requests, but doesn't interrupt a synthesis that already started.
+- `job.cancel` removes everything that hasn't started from the queue. Whatever is already running finishes, but isn't sent.
+- **Flow control** is per chapter: at most `chaptersInFlight` (2) chapters are pushed to a device before it sends `chapter.ack`. This keeps the phone's memory in check.
+- The server cache is checked before synthesis: a hit is sent at once.
+
+## 4. Protocol (v1)
+
+The full specification lives in `docs/protocol.md`, guarded by golden tests.
+
+**v1 as decided on 2026-12-03 (replaces the older table further down):**
+
+| Direction | Message | Contents |
+| --- | --- | --- |
+| C → S | `hello` | `token`, `deviceId`, `client`, `protocol: 1`, `formats: ["aac","pcm16"]` |
+| S → C | `welcome` | `server`, `format`, `models[]`, `jobs[]` (`jobId`, `status`, `done`, `total`, `undeliveredChapters[]`) |
+| C → S | `job.open` → `job.chapter` ×N → `job.close` | `jobId`, `bookId`, `model`, `voice`, `lang`, `priority`, `chapterCount`; then each chapter as `{chapter, sentences:[{idx,text}]}` |
+| S → C | `job.accepted` | `jobId`, `total`, `cached` |
+| S → C | `job.progress` | `jobId`, `chapter`, `done`, `total`, `rtf` (throttled) |
+| S → C | `chapter.begin` → binary `audio` ×N → `chapter.end` | one finished chapter |
+| C → S | `chapter.ack` | `jobId`, `chapter`: marks the chapter delivered and purges its text |
+| C → S | `job.cancel`, `job.priority` | move a chapter forward (the user opened it) |
+| S → C | `sentence.error`, `job.done`, `error` | |
+
+Binary frame `ABK2`: `magic "ABK2" | jobLen u8 | jobId | chapter u32 | idx u32 | textSha1 [20] | durationMs u32 | rate u32 | format u8 (1=pcm16, 2=aac) | len u32 | data`. The fields `textSha1` and `durationMs` give the phone's cache file name `<sha1>_<ms>.m4a` directly. At most 2 chapters are in flight before an ack arrives.
+
+*The original draft (ABK1, per sentence) is kept below for reference:*
+
+**WebSocket `/v1/ws`.** Control messages are JSON text frames, and audio comes in binary frames.
+
+| Direction | Message | Contents |
+| --- | --- | --- |
+| C → S | `hello` | `token`, `client` ("abook-android/0.9"), `protocol: 1`, `formats: ["pcm16"]` |
+| S → C | `welcome` | `server`, `protocol`, the chosen `format`, `models[]` with their voices |
+| C → S | `job.submit` | `jobId`, `model`, `voice`, `lang`, `priority`, `sentences: [{idx, text}]` |
+| C → S | `job.cancel` | `jobId` |
+| C → S | `ack` | `jobId`, `credit` |
+| S → C | *(binary)* `audio` | one sentence, see below |
+| S → C | `sentence.error` | `jobId`, `idx`, `code`, `message` |
+| S → C | `job.progress` | `jobId`, `done`, `total`, `rtf` |
+| S → C | `job.done` | `jobId` |
+| S → C | `error` | `code` (`unauthorized`, `unknown_model`, `busy`…), then the connection closes |
+
+**The binary `audio` frame** (little-endian):
+
+```
+magic   [4]byte  "ABK1"
+jobLen  u8       + jobId [jobLen]byte (UTF-8)
+idx     u32      index of the sentence in the job
+rate    u32      sample rate
+format  u8       1 = pcm16
+count   u32      number of samples
+data    []byte
+```
+
+**Resuming.** The server keeps no jobs after a disconnect. On reconnect, the client resends only the sentences it is missing (it knows them from its own cache).
+
+**HTTP** (for tests, other clients and diagnostics):
+- `GET /v1/models`: the loaded models and their voices;
+- `POST /v1/synthesize` `{model, voice, text}` → `audio/wav`;
+- `GET /healthz`, `GET /metrics` (Prometheus: RTF per model, queue lengths, cache hits).
+
+## 5. Security and network
+
+- Inside the container the server binds `:7878`. On the host, compose publishes it on `PUBLISH_ADDR` (set it to the LAN IP to avoid other interfaces), and a Windows firewall rule allows the Private profile only. Docker Desktop NATs the client's address, so the private-IP check is a second line of defence and the token is the real guard.
+- **Pairing.** `abook-voice pair` shows a 6-digit code and a QR code (`abook://voice-server?host=…&port=…&code=…`). The phone exchanges it for a 32-byte token, stored hashed in the Postgres `devices` table.
+- The token is sent in `hello`. The first message must be `hello`, within 5 s. The token is compared in constant time. Requests are rate-limited per IP.
+- Limits: at most 400 characters per sentence (ABook's `MAX_SENTENCE_CHARS`), 30,000 sentences per job, 4 connections.
+- TLS is optional: a self-signed certificate, with its fingerprint pinned on the phone at pairing. The default on the LAN is `ws://`, with a `network_security_config` that allows cleartext traffic to private IPs only.
+- **Discovery:** through the pairing QR code (`HOST_LAN_IP`). mDNS `_abook-voice._tcp` is optional and only for a native, non-Docker run.
+
+## 6. Milestones
+
+Each milestone has **its own branch** (`s<N>-<name>`). Each step ends with a green `./dev.sh check` (run in Docker: `go vet`, `golangci-lint`, `go test -race ./...`) and its own commit.
+
+| Milestone | Branch | What it delivers | Done when |
+| --- | --- | --- | --- |
+| **S0 Foundation + Docker** | `s0-foundation` | CLAUDE.md, agents, go.mod, CLI skeleton, config, Dockerfile, compose (server + postgres), Makefile, lint, `fake` engine, `/healthz`, CI | `docker compose up` gives a healthy `/healthz`; `make check` is green |
+| **S1 Database** | `s1-database` | pgx, goose migrations, sqlc, tables (devices, jobs, chapters, sentences, audio_cache), stores, purge job | migrations apply up and down; store tests pass with `-race` |
+| **S2 Models** | `s2-models` | manifest, `models list/fetch/verify`, pinned SHA-256 for Kokoro and Piper | a corrupt file is refused |
+| **S3 Sherpa** | `s3-sherpa` | sherpa-onnx-go 1.13.8 in the image, Kokoro and Piper, `say`, parity test | the WAV sounds right; parity RMS is under the threshold |
+| **S4 Audio** | `s4-audio` | PCM16, WAV, resample, normalize, AAC `.m4a`, audio volume | tests on synthetic signals |
+| **S5 Queue** | `s5-queue` | Postgres SKIP LOCKED queue, priorities, retries, cancel, restart recovery, LISTEN/NOTIFY | killing the server mid-job and restarting finishes the job with no duplicates |
+| **S6 Protocol + WS push** | `s6-protocol` | `docs/protocol.md`, hub, chapter push and ack, HTTP, CLI client | the CLI client gets every chapter after client and server restarts |
+| **S7 Security** | `s7-security` | pairing (code/QR), token, limits, private IPs, firewall script | tests for wrong token, missing hello, limits |
+| **S8 Sidecar** | `s8-sidecar` | gRPC proto, a Python container with XTTS-v2 or F5-TTS | a stopped sidecar gives `sentence.error`, not a crash |
+| **S9 GPU + bench** | `s9-gpu` | `Dockerfile.gpu`, `gpu` profile, `bench`, `docs/bench.md` | RTF table for the RTX 4050 |
+| **S10 Ops** | `s10-ops` | backup and restore, JSON logs, monitoring profile, README | a fresh install following the README works |
+
+The ABook side has its own milestones, tracked in the app repo: **M11** LAN network foundation, **M12** Kotlin remote voice client, **M13** settings and pairing UI, **M14** preparation through the server with a local fallback.
+
+*Original milestone table, kept for reference:*
+
+| Milestone | What it delivers | Done when |
+| --- | --- | --- |
+| **S0 Foundation** | repo, `go.mod`, Makefile, golangci-lint, GitHub Actions CI (Linux + Windows), `config.example.yaml`, the `fake` engine | `make check` is green in CI |
+| **S1 Models** | YAML manifest, `models fetch/verify/list`, pinned SHA-256 for Kokoro and Piper | `models verify` passes; a corrupt file is refused |
+| **S2 Sherpa** | `sherpa` adapter (Kokoro + Piper), `abook-voice say -m kokoro -v af_heart "Hello"` → WAV | the WAV sounds right; parity test against a WAV taken from the phone (RMS under the threshold) |
+| **S3 Audio** | PCM16 conversion, WAV, resampling, peak normalization | tests on synthetic signals |
+| **S4 Scheduler** | priorities, instances per model, cancel, disk cache | tests with `fake`: priority order, cancel, no races (`go test -race`) |
+| **S5 Protocol + WS** | `/v1/ws`, binary frames, credit, HTTP `/v1/*` | golden tests on frames; a CLI client, `abook-voice client`, that prepares a whole text file |
+| **S6 Security + network** | pairing, token, mDNS, limits, refusal of public IPs | tests for a wrong token, a missing `hello`, exceeded limits |
+| **S7 Sidecar** | `proto/engine.proto`, gRPC client, `sidecars/python` with one PyTorch model (XTTS-v2 or F5-TTS) | `say -m xtts` works through the sidecar; a stopped sidecar gives `sentence.error`, not a crash |
+| **S8 Performance** | `bench`: RTF per model, instances and threads; GPU (CUDA) if available | RTF table in `docs/bench.md`; recommended config for your PC |
+| **S9 Delivery** | Windows/Linux binaries (goreleaser), Windows service or systemd unit, README | a from-scratch install on the PC by following the README |
+
+## 7. Integration into ABook (separate milestone, in the app repo)
+
+This part is done in `ABook`, after S6. The notes below are for the M10 plan there.
+
+- **`RemoteVoiceSource`** in `com.abook.tts.neural`: an OkHttp WebSocket client on the preparation thread. Each `audio` frame it receives becomes a `Pcm` and goes into `AudioCache.store(bookId, SynthKey, pcm)`. The key is a SHA-1 of the exact sentence text, so the **exact** text segmented by the app must be sent.
+- Kokoro or Piper from the server write to the **same folder** as the local voice (`<model>-<speaker>`), so the player and the per-chapter status don't change. A model that exists only on the server gets the id `neural:<model>:<voice>` and a new entry in the voice list, marked "server".
+- **Fallback:** if the server goes down, `BookPreparation` continues locally from the sentence where it stopped.
+- **Release:** the `INTERNET` permission moves into `src/main`, with a `network_security_config` for private IPs only. The `__tests__/native` test changes deliberately, and decision M6-1 ("on the device only") is updated in `PLAN.md`.
+- **Settings:** "Server de voce (LAN)", with on/off, QR pairing, status and speed. A new `Settings` field needs a migration (`addSettingsField`) and a schema in `backupKey.ts`, otherwise older backups are refused. The token does **not** go into the backup.
+- The `abook://voice-server?...` deep link comes from the pairing QR code.
+
+## 8. Risks
+
+- **GPU from Go.** The prebuilt sherpa-onnx-go libraries are CPU only. CUDA needs a custom sherpa-onnx build and cgo linking. Checked in S9 (`Dockerfile.gpu`); on CPU, a PC with 8+ cores still clearly beats the phone.
+- **cgo on Windows** is avoided: builds run in a Linux Docker image.
+- **Model licences.** XTTS-v2 is under the CPML (non-commercial), and espeak-ng is GPL-3. The licence lives in the manifest, and `models list` shows it.
+- **Parity.** Kokoro on the PC may sound very slightly different from Kokoro on the phone. If the difference is audible, the server's audio must go into a separate folder.
+- **Wi-Fi and Doze on the phone.** The connection can drop in the background. Chapter-level resume (unacked chapters are resent, §0/§4) covers it, and `PrepareService` already runs a foreground service.
+
+## 9. Open questions
+
+1. ~~Which PC/OS?~~ Answered: Windows 11 laptop with an RTX 4050 (6 GB), running Docker Desktop with WSL2.
+2. Which PyTorch model comes first in S8: XTTS-v2 (voice cloning, non-commercial licence) or F5-TTS?
+3. The repo name: `abook-voice-server` is provisional.

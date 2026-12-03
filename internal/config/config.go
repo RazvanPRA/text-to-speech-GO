@@ -1,0 +1,209 @@
+// Package config loads the server configuration from a YAML file and
+// ABV_* environment variables (environment wins).
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config is the whole server configuration.
+type Config struct {
+	Listen       string        `yaml:"listen"`
+	HostLANIP    string        `yaml:"hostLanIp"`
+	DatabaseURL  string        `yaml:"databaseUrl"`
+	ModelsDir    string        `yaml:"modelsDir"`
+	ManifestsDir string        `yaml:"manifestsDir"`
+	AudioDir     string        `yaml:"audioDir"`
+	LogLevel     string        `yaml:"logLevel"`
+	Engine       string        `yaml:"engine"`
+	Sherpa       Sherpa        `yaml:"sherpa"`
+	Audio        Audio         `yaml:"audio"`
+	Limits       Limits        `yaml:"limits"`
+	Maintenance  Maintenance   `yaml:"maintenance"`
+	Shutdown     time.Duration `yaml:"shutdownTimeout"`
+}
+
+// Audio configures what is stored and sent for each sentence.
+type Audio struct {
+	Format     string  `yaml:"format"`     // aac | pcm16 (preferred; the phone may only accept pcm16)
+	AACBitrate int     `yaml:"aacBitrate"` // bit/s, like the phone's AacCodec (48000)
+	PeakDB     float64 `yaml:"peakDb"`     // peak ceiling in dBFS
+	MaxGainDB  float64 `yaml:"maxGainDb"`  // boost limit; 0 only attenuates clipping audio
+}
+
+// Sherpa configures the sherpa engine. Zero values keep each manifest's defaults.
+type Sherpa struct {
+	Models     []string `yaml:"models"`     // manifest ids to load; empty loads every installed model
+	Instances  int      `yaml:"instances"`  // instances per model
+	NumThreads int      `yaml:"numThreads"` // threads per instance
+	Provider   string   `yaml:"provider"`   // cpu | cuda
+}
+
+// Maintenance configures the periodic clean-up (internal/purge).
+type Maintenance struct {
+	Interval     time.Duration `yaml:"interval"`     // how often the purge runs
+	JobRetention time.Duration `yaml:"jobRetention"` // idle finished/abandoned jobs are deleted after this
+	AudioCapGB   float64       `yaml:"audioCapGb"`   // audio cache cap; 0 disables eviction
+}
+
+// AudioCapBytes converts the cap to bytes.
+func (m Maintenance) AudioCapBytes() int64 { return int64(m.AudioCapGB * (1 << 30)) }
+
+// Limits protects the server from oversized or abusive clients.
+type Limits struct {
+	MaxSentenceChars int `yaml:"maxSentenceChars"`
+	MaxJobSentences  int `yaml:"maxJobSentences"`
+	MaxConnections   int `yaml:"maxConnections"`
+	ChaptersInFlight int `yaml:"chaptersInFlight"`
+}
+
+// Default returns the configuration used when nothing is set.
+func Default() Config {
+	return Config{
+		Listen:       ":7878",
+		ModelsDir:    "/data/models",
+		ManifestsDir: "/app/models",
+		AudioDir:     "/data/audio",
+		LogLevel:     "info",
+		Engine:       "fake",
+		Limits: Limits{
+			MaxSentenceChars: 400,
+			MaxJobSentences:  30000,
+			MaxConnections:   4,
+			ChaptersInFlight: 2,
+		},
+		Maintenance: Maintenance{
+			Interval:     24 * time.Hour,
+			JobRetention: 30 * 24 * time.Hour,
+			AudioCapGB:   20,
+		},
+		Audio:    Audio{Format: "aac", AACBitrate: 48000, PeakDB: -1, MaxGainDB: 0},
+		Shutdown: 10 * time.Second,
+	}
+}
+
+// Load reads path (optional, "" skips the file) and applies env overrides.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	if path != "" {
+		b, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // operator-supplied config path
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			// a missing file is fine: defaults + env
+		case err != nil:
+			return cfg, fmt.Errorf("read config: %w", err)
+		default:
+			if err := yaml.Unmarshal(b, &cfg); err != nil {
+				return cfg, fmt.Errorf("parse config: %w", err)
+			}
+		}
+	}
+	if err := applyEnv(&cfg, os.LookupEnv); err != nil {
+		return cfg, err
+	}
+	return cfg, cfg.Validate()
+}
+
+type lookupFunc func(string) (string, bool)
+
+func applyEnv(cfg *Config, lookup lookupFunc) error {
+	str := map[string]*string{
+		"ABV_LISTEN":          &cfg.Listen,
+		"ABV_HOST_LAN_IP":     &cfg.HostLANIP,
+		"ABV_DATABASE_URL":    &cfg.DatabaseURL,
+		"ABV_MODELS_DIR":      &cfg.ModelsDir,
+		"ABV_MANIFESTS_DIR":   &cfg.ManifestsDir,
+		"ABV_AUDIO_DIR":       &cfg.AudioDir,
+		"ABV_LOG_LEVEL":       &cfg.LogLevel,
+		"ABV_ENGINE":          &cfg.Engine,
+		"ABV_AUDIO_FORMAT":    &cfg.Audio.Format,
+		"ABV_SHERPA_PROVIDER": &cfg.Sherpa.Provider,
+	}
+	for k, p := range str {
+		if v, ok := lookup(k); ok && v != "" {
+			*p = v
+		}
+	}
+	ints := map[string]*int{
+		"ABV_MAX_SENTENCE_CHARS": &cfg.Limits.MaxSentenceChars,
+		"ABV_MAX_JOB_SENTENCES":  &cfg.Limits.MaxJobSentences,
+		"ABV_MAX_CONNECTIONS":    &cfg.Limits.MaxConnections,
+		"ABV_CHAPTERS_IN_FLIGHT": &cfg.Limits.ChaptersInFlight,
+		"ABV_SHERPA_INSTANCES":   &cfg.Sherpa.Instances,
+		"ABV_SHERPA_THREADS":     &cfg.Sherpa.NumThreads,
+	}
+	for k, p := range ints {
+		if v, ok := lookup(k); ok && v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return fmt.Errorf("%s: %w", k, err)
+			}
+			*p = n
+		}
+	}
+	durs := map[string]*time.Duration{
+		"ABV_SHUTDOWN_TIMEOUT": &cfg.Shutdown,
+		"ABV_PURGE_INTERVAL":   &cfg.Maintenance.Interval,
+		"ABV_JOB_RETENTION":    &cfg.Maintenance.JobRetention,
+	}
+	for k, p := range durs {
+		if v, ok := lookup(k); ok && v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				return fmt.Errorf("%s: %w", k, err)
+			}
+			*p = d
+		}
+	}
+	if v, ok := lookup("ABV_SHERPA_MODELS"); ok && v != "" {
+		cfg.Sherpa.Models = nil
+		for _, id := range strings.Split(v, ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				cfg.Sherpa.Models = append(cfg.Sherpa.Models, id)
+			}
+		}
+	}
+	if v, ok := lookup("ABV_AUDIO_CAP_GB"); ok && v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return fmt.Errorf("ABV_AUDIO_CAP_GB: %w", err)
+		}
+		cfg.Maintenance.AudioCapGB = f
+	}
+	return nil
+}
+
+// Validate rejects configurations the server cannot run with.
+func (c Config) Validate() error {
+	if c.Listen == "" {
+		return errors.New("listen must be set")
+	}
+	if c.Limits.MaxSentenceChars <= 0 || c.Limits.MaxJobSentences <= 0 ||
+		c.Limits.MaxConnections <= 0 || c.Limits.ChaptersInFlight <= 0 {
+		return errors.New("limits must be positive")
+	}
+	if c.Sherpa.Instances < 0 || c.Sherpa.NumThreads < 0 {
+		return errors.New("sherpa: instances and numThreads must be >= 0")
+	}
+	if c.Audio.Format != "aac" && c.Audio.Format != "pcm16" {
+		return fmt.Errorf("audio.format %q: aac or pcm16", c.Audio.Format)
+	}
+	if c.Audio.AACBitrate < 16000 || c.Audio.AACBitrate > 320000 || !(c.Audio.PeakDB >= -30 && c.Audio.PeakDB <= 0) || !(c.Audio.MaxGainDB >= 0 && c.Audio.MaxGainDB <= 30) {
+		return errors.New("audio: aacBitrate 16000..320000, peakDb -30..0, maxGainDb 0..30") // the !(...) form also rejects NaN
+	}
+	if c.Shutdown <= 0 {
+		return errors.New("shutdownTimeout must be positive")
+	}
+	if c.Maintenance.Interval <= 0 || c.Maintenance.JobRetention <= 0 || c.Maintenance.AudioCapGB < 0 {
+		return errors.New("maintenance: interval and jobRetention must be positive, audioCapGb >= 0")
+	}
+	return nil
+}

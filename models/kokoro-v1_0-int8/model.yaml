@@ -1,0 +1,33 @@
+# Kokoro v1.0 int8, multi-lang archive (54 speakers). Pinned exactly like
+# ABook's scripts/fetch-tts-model.js, so the server and the phone use the
+# same model, voices and sids (NeuralModels.kt).
+id: kokoro-v1_0-int8
+engine: sherpa
+kind: kokoro
+appModel: kokoro                # ABook voice ids: neural:kokoro:<key>, cache folder kokoro-<key>
+version: "1.0"
+license: Apache-2.0
+notes: "Pronunciation uses espeak-ng (GPL-3.0). Do not use v0_19 (11 speakers) or v1_1 (103 speakers): their sids differ."
+sampleRate: 24000
+languages: [en-US]
+archive:
+  url: https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2
+  sha256: 72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653
+keep: [model.int8.onnx, voices.bin, tokens.txt, lexicon-us-en.txt, espeak-ng-data]
+files:
+  - { path: model.int8.onnx, sha256: 75635ea3b85a32d00094dcdd61a258aba87c160f7c264c304a7b3ae9d734195e }
+  - { path: voices.bin, sha256: 1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29 }
+config:                         # mirrors NeuralModels.kt
+  model: model.int8.onnx
+  voices: voices.bin
+  tokens: tokens.txt
+  lexicon: lexicon-us-en.txt
+  dataDir: espeak-ng-data
+  lang: en-us
+  lengthScale: "1.0"
+voices:
+  - { key: af_heart,   sid: 3,  name: "Kokoro · Heart" }
+  - { key: af_bella,   sid: 2,  name: "Kokoro · Bella" }
+  - { key: am_michael, sid: 16, name: "Kokoro · Michael" }
+  - { key: am_fenrir,  sid: 14, name: "Kokoro · Fenrir" }
+defaults: { instances: 2, numThreads: 4, provider: cpu }

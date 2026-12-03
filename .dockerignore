@@ -1,0 +1,9 @@
+.git
+.claude
+.env
+out/
+models/**/*.onnx
+models/**/*.bin
+**/*.wav
+internal/engine/sherpa/testdata/parity/
+**/*.m4a

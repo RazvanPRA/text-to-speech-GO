@@ -1,0 +1,25 @@
+# Piper (VITS) en_US lessac medium, single speaker. Pinned like ABook's
+# scripts/fetch-tts-model.js.
+id: piper-lessac-medium
+engine: sherpa
+kind: vits
+appModel: piper                 # ABook voice id: neural:piper:lessac, cache folder piper-lessac
+version: "medium"
+license: MIT (model code); dataset research-only (Lessac Blizzard 2013)
+notes: "Fine for personal use only (see ABook PLAN.md risks). Pronunciation uses espeak-ng (GPL-3.0)."
+sampleRate: 22050
+languages: [en-US]
+archive:
+  url: https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-medium.tar.bz2
+  sha256: 9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e
+keep: [en_US-lessac-medium.onnx, tokens.txt, espeak-ng-data]
+config:                         # mirrors NeuralModels.kt (noise/length set explicitly)
+  model: en_US-lessac-medium.onnx
+  tokens: tokens.txt
+  dataDir: espeak-ng-data
+  noiseScale: "0.667"
+  noiseScaleW: "0.8"
+  lengthScale: "1.0"
+voices:
+  - { key: lessac, sid: 0, name: "Piper · Lessac" }
+defaults: { instances: 2, numThreads: 2, provider: cpu }

@@ -1,0 +1,146 @@
+package config
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLoadDefaultsWhenFileMissing(t *testing.T) {
+	cfg, err := Load(filepath.Join(t.TempDir(), "missing.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Listen != ":7878" || cfg.Limits.MaxSentenceChars != 400 {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+}
+
+func TestFileThenEnvOverride(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(p, []byte("listen: \":9000\"\nengine: sherpa\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ABV_ENGINE", "fake")
+	t.Setenv("ABV_MAX_CONNECTIONS", "2")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Listen != ":9000" || cfg.Engine != "fake" || cfg.Limits.MaxConnections != 2 {
+		t.Fatalf("got %+v", cfg)
+	}
+}
+
+func TestBadEnvInt(t *testing.T) {
+	cfg := Default()
+	err := applyEnv(&cfg, func(k string) (string, bool) {
+		if k == "ABV_MAX_CONNECTIONS" {
+			return "x", true
+		}
+		return "", false
+	})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestValidateRejectsZeroLimits(t *testing.T) {
+	cfg := Default()
+	cfg.Limits.MaxConnections = 0
+	if cfg.Validate() == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestEnvShutdownAndChapters(t *testing.T) {
+	t.Setenv("ABV_SHUTDOWN_TIMEOUT", "3s")
+	t.Setenv("ABV_CHAPTERS_IN_FLIGHT", "1")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Shutdown.Seconds() != 3 || cfg.Limits.ChaptersInFlight != 1 {
+		t.Fatalf("got %+v", cfg)
+	}
+}
+
+func TestValidateRejectsZeroShutdown(t *testing.T) {
+	cfg := Default()
+	cfg.Shutdown = 0
+	if cfg.Validate() == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestMaintenanceDefaultsAndEnv(t *testing.T) {
+	cfg := Default()
+	if cfg.Maintenance.AudioCapBytes() != 20<<30 {
+		t.Fatalf("cap %d", cfg.Maintenance.AudioCapBytes())
+	}
+	t.Setenv("ABV_AUDIO_CAP_GB", "0.5")
+	t.Setenv("ABV_JOB_RETENTION", "48h")
+	t.Setenv("ABV_PURGE_INTERVAL", "1h")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Maintenance.AudioCapBytes() != 1<<29 || cfg.Maintenance.JobRetention.Hours() != 48 || cfg.Maintenance.Interval.Hours() != 1 {
+		t.Fatalf("got %+v", cfg.Maintenance)
+	}
+	t.Setenv("ABV_AUDIO_CAP_GB", "-1")
+	if _, err := Load(""); err == nil {
+		t.Fatal("negative cap accepted")
+	}
+}
+
+func TestSherpaEnv(t *testing.T) {
+	t.Setenv("ABV_SHERPA_MODELS", " kokoro-v1_0-int8 , ,piper-lessac-medium")
+	t.Setenv("ABV_SHERPA_INSTANCES", "3")
+	t.Setenv("ABV_SHERPA_THREADS", "2")
+	t.Setenv("ABV_SHERPA_PROVIDER", "cuda")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.Sherpa
+	if len(s.Models) != 2 || s.Models[0] != "kokoro-v1_0-int8" || s.Models[1] != "piper-lessac-medium" ||
+		s.Instances != 3 || s.NumThreads != 2 || s.Provider != "cuda" {
+		t.Fatalf("got %+v", s)
+	}
+	t.Setenv("ABV_SHERPA_INSTANCES", "-1")
+	if _, err := Load(""); err == nil {
+		t.Fatal("negative instances accepted")
+	}
+}
+
+func TestAudioDefaultsAndValidation(t *testing.T) {
+	a := Default().Audio
+	if a.Format != "aac" || a.AACBitrate != 48000 || a.PeakDB != -1 || a.MaxGainDB != 0 {
+		t.Fatalf("%+v", a)
+	}
+	t.Setenv("ABV_AUDIO_FORMAT", "pcm16")
+	if cfg, err := Load(""); err != nil || cfg.Audio.Format != "pcm16" {
+		t.Fatalf("%+v %v", cfg.Audio, err)
+	}
+	t.Setenv("ABV_AUDIO_FORMAT", "mp3")
+	if _, err := Load(""); err == nil {
+		t.Fatal("mp3 accepted")
+	}
+}
+
+func TestAudioRejectsNonFiniteLevels(t *testing.T) {
+	for _, bad := range []float64{math.NaN(), math.Inf(-1), -40, 1} {
+		c := Default()
+		c.Audio.PeakDB = bad
+		if c.Validate() == nil {
+			t.Errorf("peakDb %v accepted", bad)
+		}
+	}
+	c := Default()
+	c.Audio.MaxGainDB = math.NaN()
+	if c.Validate() == nil {
+		t.Error("maxGainDb NaN accepted")
+	}
+}

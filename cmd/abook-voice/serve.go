@@ -1,0 +1,184 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/RazvanPRA/text-to-speech-GO/internal/audio"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/config"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/db"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/engine"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/engine/fake"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/keylock"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/logging"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/purge"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/server"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/store/pgstore"
+)
+
+func runServe(ctx context.Context, args []string, _ io.Writer) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	cfgPath := fs.String("config", os.Getenv("ABV_CONFIG"), "path to config.yaml")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	log := logging.New(os.Stderr, cfg.LogLevel)
+	deps, err := buildDeps(cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = deps.engines.Close() }()
+	// Encode a short test tone, so a missing or broken ffmpeg fails now, not
+	// on every sentence. Temp files go to the audio volume (purge sweeps them).
+	encoder := audio.Encoder{AACBitrate: cfg.Audio.AACBitrate, TempDir: cfg.AudioDir}
+	if err := checkEncoder(ctx, encoder, audio.Format(cfg.Audio.Format)); err != nil {
+		return fmt.Errorf("audio.format %s: %w", cfg.Audio.Format, err)
+	}
+	// One lock set for every writer of audio files: the purger now, the
+	// audiostore.Store of the S5 workers next.
+	cacheLocks := keylock.New()
+	for _, id := range deps.skipped {
+		log.Warn("model not installed, skipped", "model", id)
+	}
+	wctx, cancelWarm := context.WithTimeout(ctx, 2*time.Minute)
+	err = deps.engines.Warm(wctx)
+	cancelWarm()
+	if err != nil {
+		return fmt.Errorf("load models: %w", err)
+	}
+	pool, err := openDatabase(ctx, cfg, log)
+	if err != nil {
+		return err
+	}
+	if pool != nil {
+		defer pool.Close()
+		deps.checks = append(deps.checks, db.Health{Pool: pool})
+		purger := &purge.Purger{
+			Store:         pgstore.New(pool),
+			AudioDir:      cfg.AudioDir,
+			MaxCacheBytes: cfg.Maintenance.AudioCapBytes(),
+			JobRetention:  cfg.Maintenance.JobRetention,
+			Interval:      cfg.Maintenance.Interval,
+			Log:           log,
+			Locks:         cacheLocks,
+		}
+		// Stop and wait for the purger before the deferred pool.Close runs.
+		pctx, stopPurge := context.WithCancel(ctx)
+		purgeDone := make(chan struct{})
+		go func() { defer close(purgeDone); purger.Run(pctx) }()
+		defer func() { stopPurge(); <-purgeDone }()
+	}
+	// Request contexts are NOT tied to the signal context, so in-flight
+	// requests can drain during Shutdown; they are cancelled after it.
+	reqCtx, cancelReqs := context.WithCancel(context.Background())
+	defer cancelReqs()
+	srv := &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           server.NewHandler(server.Options{Version: version, Logger: log, Checks: deps.checks}),
+		ReadHeaderTimeout: 5 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return reqCtx },
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	log.Info("listening", "addr", cfg.Listen, "engine", cfg.Engine, "version", version)
+
+	select {
+	case err := <-errc:
+		return fmt.Errorf("listen: %w", err)
+	case <-ctx.Done():
+	}
+	log.Info("shutting down")
+	sctx, cancel := context.WithTimeout(context.Background(), cfg.Shutdown)
+	defer cancel()
+	if err := srv.Shutdown(sctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+type deps struct {
+	engines *engine.Registry
+	checks  []server.Health
+	skipped []string // models not installed
+}
+
+func buildDeps(cfg config.Config) (deps, error) {
+	switch cfg.Engine {
+	case string(engine.KindFake):
+		reg := engine.NewRegistry()
+		err := reg.Register(engine.Spec{
+			ID: "fake", Kind: engine.KindFake, Voices: fake.New(fake.Options{}).Voices(), Instances: 1,
+			New: func() (engine.Model, error) { return fake.New(fake.Options{}), nil },
+		})
+		return deps{engines: reg, checks: []server.Health{reg}}, err
+	case string(engine.KindSherpa):
+		reg, skipped, err := sherpaRegistry(cfg)
+		if err != nil {
+			return deps{}, err
+		}
+		return deps{engines: reg, checks: []server.Health{reg}, skipped: skipped}, nil
+	default:
+		return deps{}, fmt.Errorf("unknown engine %q (fake | sherpa)", cfg.Engine)
+	}
+}
+
+// defaultHealthURL probes the port the server is configured to listen on.
+func defaultHealthURL(listen string) string {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil || port == "" {
+		port = "7878"
+	}
+	return "http://127.0.0.1:" + port + "/healthz"
+}
+
+func runHealthcheck(ctx context.Context, args []string, out io.Writer) error {
+	cfg, err := config.Load(os.Getenv("ABV_CONFIG"))
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
+	url := fs.String("url", defaultHealthURL(cfg.Listen), "health URL")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, *url, nil)
+	if err != nil {
+		return err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("health: %s", res.Status)
+	}
+	_, err = fmt.Fprintln(out, "ok")
+	return err
+}
+
+// checkEncoder encodes 100 ms of a quiet tone in f.
+func checkEncoder(ctx context.Context, e audio.Encoder, f audio.Format) error {
+	tone := make([]float32, 2400)
+	for i := range tone {
+		tone[i] = float32(0.1 * math.Sin(2*math.Pi*440*float64(i)/24000))
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	_, err := e.Encode(ctx, tone, 24000, f)
+	return err
+}

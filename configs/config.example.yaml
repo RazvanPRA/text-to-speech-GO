@@ -1,0 +1,29 @@
+# abook-voice-server configuration. Every key can be overridden by ABV_* env vars.
+listen: ":7878"
+hostLanIp: ""                 # your PC's LAN IP, used in the pairing QR (ABV_HOST_LAN_IP)
+databaseUrl: ""               # set by docker-compose (ABV_DATABASE_URL)
+modelsDir: /data/models       # model files (the models volume)
+manifestsDir: /app/models     # model.yaml manifests shipped in the image
+audioDir: /data/audio
+logLevel: info
+engine: fake                  # fake | sherpa | sidecar (S8)
+sherpa:                       # zero values keep each model.yaml default
+  models: []                  # ids to load; empty = every installed model (ABV_SHERPA_MODELS=a,b)
+  instances: 0                # per model (ABV_SHERPA_INSTANCES)
+  numThreads: 0               # per instance (ABV_SHERPA_THREADS)
+  provider: ""                # cpu | cuda (ABV_SHERPA_PROVIDER)
+audio:
+  format: aac                 # aac (AAC-LC .m4a, stored as-is by the phone) | pcm16 (ABV_AUDIO_FORMAT)
+  aacBitrate: 48000           # the phone's AacCodec bit rate
+  peakDb: -1                  # peak ceiling, dBFS
+  maxGainDb: 0                # 0 = never boost, only tame clipping (keeps the phone's loudness)
+shutdownTimeout: 10s
+limits:
+  maxSentenceChars: 400       # ABook's MAX_SENTENCE_CHARS
+  maxJobSentences: 30000
+  maxConnections: 4
+  chaptersInFlight: 2
+maintenance:
+  interval: 24h               # purge: leftover text, old jobs, audio cache cap
+  jobRetention: 720h          # 30 days
+  audioCapGb: 20              # 0 disables eviction
