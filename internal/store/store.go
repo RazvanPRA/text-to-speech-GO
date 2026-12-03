@@ -8,7 +8,9 @@ import (
 	"context"
 	"crypto/sha1" //nolint:gosec // SHA-1 of the text is the phone's cache key, not a security primitive
 	"errors"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Errors returned by every implementation.
@@ -16,6 +18,8 @@ var (
 	ErrNotFound   = errors.New("not found")
 	ErrJobNotOpen = errors.New("job is not open")
 	ErrConflict   = errors.New("conflict")
+	// ErrInvalidText rejects sentences that are not valid UTF-8 or contain NUL.
+	ErrInvalidText = errors.New("invalid sentence text")
 )
 
 // Priority orders work: lower runs first.
@@ -139,14 +143,19 @@ type DeviceStore interface {
 // JobStore persists jobs, chapters and sentences.
 type JobStore interface {
 	// CreateJob is idempotent: an existing id returns that job and created=false.
+	// An existing id that belongs to another device returns ErrConflict.
+	// Callers (the hub) must only pass job ids owned by the authenticated device
+	// to the other methods: the store does not re-check ownership.
 	CreateJob(ctx context.Context, j NewJob) (job Job, created bool, err error)
 	GetJob(ctx context.Context, id string) (Job, error)
 	// AddChapter stores the sentences of one chapter. Resubmitting the same
-	// chapter is a no-op. Fails with ErrJobNotOpen after CloseJob.
+	// chapter is a no-op. Fails with ErrJobNotOpen after CloseJob and with
+	// ErrInvalidText (nothing stored) for invalid UTF-8 or a NUL byte.
 	AddChapter(ctx context.Context, jobID string, chapter int, sentences []SentenceInput) error
 	// CloseJob moves an open job to queued and counts its sentences.
 	CloseJob(ctx context.Context, jobID string) (Job, error)
-	// CancelJob cancels unfinished work and purges its text. Idempotent.
+	// CancelJob cancels an open or queued job and purges all of its text.
+	// It is a no-op for a done or already cancelled job.
 	CancelJob(ctx context.Context, jobID string) error
 	ListJobsByDevice(ctx context.Context, deviceID string) ([]Job, error)
 	ListChapters(ctx context.Context, jobID string) ([]Chapter, error)
@@ -156,6 +165,12 @@ type JobStore interface {
 	// MarkChapterDelivered: ready → delivered and purges the chapter's text.
 	// A duplicate ack returns false and no error.
 	MarkChapterDelivered(ctx context.Context, jobID string, chapter int) (bool, error)
+	// FinishJob marks a queued job done (all sentences synthesized). Chapters
+	// may still wait for delivery. Returns false if the job was not queued.
+	FinishJob(ctx context.Context, jobID string) (bool, error)
+	// CompleteSentence records the audio of a pending or synth sentence and
+	// counts it in its chapter and job. A repeat returns false.
+	CompleteSentence(ctx context.Context, jobID string, chapter, idx int, cacheKey [32]byte, durationMs int) (bool, error)
 }
 
 // CacheStore indexes the audio files.
@@ -164,17 +179,21 @@ type CacheStore interface {
 	GetCache(ctx context.Context, key [32]byte) (CacheEntry, error)
 	PutCache(ctx context.Context, e CacheEntry) error
 	CacheTotalBytes(ctx context.Context) (int64, error)
-	// EvictCache drops least recently used entries until the total is at most
-	// maxBytes and returns them, so the caller deletes the files.
-	EvictCache(ctx context.Context, maxBytes int64) ([]CacheEntry, error)
+	// EvictionCandidates lists, oldest first, the entries to drop so the total
+	// fits maxBytes. Audio referenced by an undelivered chapter is pinned:
+	// never listed, but counted. Nothing is deleted here.
+	EvictionCandidates(ctx context.Context, maxBytes int64) ([]CacheEntry, error)
+	// DeleteCacheEntry removes an entry after its file is gone, unless it was
+	// used again (lastUsedAt changed) or became pinned. Returns whether it went.
+	DeleteCacheEntry(ctx context.Context, key [32]byte, lastUsedAt time.Time) (bool, error)
 }
 
 // MaintenanceStore runs the periodic clean-up.
 type MaintenanceStore interface {
 	// PurgeText removes any text left on delivered chapters and cancelled jobs.
 	PurgeText(ctx context.Context) (int64, error)
-	// DeleteJobsBefore removes finished, cancelled or abandoned-open jobs
-	// last updated before t.
+	// DeleteJobsBefore removes cancelled, abandoned-open and done jobs last
+	// updated before t; a done job with an undelivered chapter is kept.
 	DeleteJobsBefore(ctx context.Context, t time.Time) (int64, error)
 }
 
@@ -185,6 +204,11 @@ type Store interface {
 	CacheStore
 	MaintenanceStore
 	Close()
+}
+
+// ValidText reports whether a sentence can be stored: valid UTF-8, no NUL.
+func ValidText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
 
 // TextSHA1 is the phone's cache key for a sentence (SHA-1 of the UTF-8 text).

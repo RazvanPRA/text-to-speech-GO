@@ -155,7 +155,13 @@ func (s *Store) CreateJob(ctx context.Context, nj store.NewJob) (store.Job, bool
 		return store.Job{}, false, mapPgErr(err)
 	}
 	existing, err := s.GetJob(ctx, nj.ID)
-	return existing, false, err
+	if err != nil {
+		return store.Job{}, false, err
+	}
+	if existing.DeviceID != nj.DeviceID {
+		return store.Job{}, false, store.ErrConflict
+	}
+	return existing, false, nil
 }
 
 // GetJob implements store.JobStore.
@@ -173,6 +179,9 @@ func (s *Store) AddChapter(ctx context.Context, jobID string, chapter int, sente
 	sha1s := make([][]byte, len(sentences))
 	texts := make([]string, len(sentences))
 	for i, in := range sentences {
+		if !store.ValidText(in.Text) {
+			return store.ErrInvalidText
+		}
 		h := store.TextSHA1(in.Text)
 		idxs[i], sha1s[i], texts[i] = int32(in.Idx), h[:], in.Text //nolint:gosec // bounded by protocol limits
 	}
@@ -193,7 +202,10 @@ func (s *Store) AddChapter(ctx context.Context, jobID string, chapter int, sente
 		}); err != nil {
 			return err
 		}
-		return q.RefreshChapterCount(ctx, dbq.RefreshChapterCountParams{JobID: jobID, Idx: ch})
+		if err := q.RefreshChapterCount(ctx, dbq.RefreshChapterCountParams{JobID: jobID, Idx: ch}); err != nil {
+			return err
+		}
+		return q.TouchJob(ctx, jobID)
 	})
 }
 
@@ -219,16 +231,17 @@ func (s *Store) CancelJob(ctx context.Context, jobID string) error {
 		return err
 	}
 	return s.tx(ctx, func(q *dbq.Queries) error {
-		if _, err := q.CancelJob(ctx, jobID); err != nil {
+		n, err := q.CancelJob(ctx, jobID)
+		if err != nil || n == 0 { // done or already cancelled: nothing to do
 			return err
 		}
 		return q.CancelJobSentences(ctx, jobID)
 	})
 }
 
-// ListJobsByDevice implements store.JobStore.
+// ListJobsByDevice implements store.JobStore ("" lists unbound jobs).
 func (s *Store) ListJobsByDevice(ctx context.Context, deviceID string) ([]store.Job, error) {
-	rows, err := s.q.ListJobsByDevice(ctx, &deviceID)
+	rows, err := s.q.ListJobsByDevice(ctx, optString(deviceID))
 	if err != nil {
 		return nil, err
 	}
@@ -272,8 +285,37 @@ func (s *Store) ChapterSentences(ctx context.Context, jobID string, chapter int)
 
 // MarkChapterReady implements store.JobStore.
 func (s *Store) MarkChapterReady(ctx context.Context, jobID string, chapter int) (bool, error) {
-	n, err := s.q.MarkChapterReady(ctx, dbq.MarkChapterReadyParams{JobID: jobID, Idx: int32(chapter)}) //nolint:gosec // bounded
-	return n > 0, err
+	var changed bool
+	err := s.tx(ctx, func(q *dbq.Queries) error {
+		n, err := q.MarkChapterReady(ctx, dbq.MarkChapterReadyParams{JobID: jobID, Idx: int32(chapter)}) //nolint:gosec // bounded
+		if err != nil || n == 0 {
+			return err
+		}
+		changed = true
+		return q.TouchJob(ctx, jobID)
+	})
+	return changed, err
+}
+
+// CompleteSentence implements store.JobStore.
+func (s *Store) CompleteSentence(ctx context.Context, jobID string, chapter, idx int, cacheKey [32]byte, durationMs int) (bool, error) {
+	ch := int32(chapter)     //nolint:gosec // bounded
+	dur := int32(durationMs) //nolint:gosec // bounded
+	var changed bool
+	err := s.tx(ctx, func(q *dbq.Queries) error {
+		n, err := q.CompleteSentence(ctx, dbq.CompleteSentenceParams{
+			CacheKey: cacheKey[:], DurationMs: &dur, JobID: jobID, Chapter: ch, Idx: int32(idx), //nolint:gosec // bounded
+		})
+		if err != nil || n == 0 {
+			return err
+		}
+		changed = true
+		if err := q.BumpChapterDone(ctx, dbq.BumpChapterDoneParams{JobID: jobID, Idx: ch}); err != nil {
+			return err
+		}
+		return q.BumpJobDone(ctx, jobID)
+	})
+	return changed, err
 }
 
 // MarkChapterDelivered implements store.JobStore.
@@ -286,7 +328,10 @@ func (s *Store) MarkChapterDelivered(ctx context.Context, jobID string, chapter 
 			return err
 		}
 		changed = true
-		return q.PurgeChapterText(ctx, dbq.PurgeChapterTextParams{JobID: jobID, Chapter: ch})
+		if err := q.PurgeChapterText(ctx, dbq.PurgeChapterTextParams{JobID: jobID, Chapter: ch}); err != nil {
+			return err
+		}
+		return q.TouchJob(ctx, jobID)
 	})
 	return changed, err
 }
@@ -324,17 +369,23 @@ func (s *Store) CacheTotalBytes(ctx context.Context) (int64, error) {
 	return s.q.CacheTotalBytes(ctx)
 }
 
-// EvictCache implements store.CacheStore.
-func (s *Store) EvictCache(ctx context.Context, maxBytes int64) ([]store.CacheEntry, error) {
-	rows, err := s.q.EvictCache(ctx, maxBytes)
+// EvictionCandidates implements store.CacheStore.
+func (s *Store) EvictionCandidates(ctx context.Context, maxBytes int64) ([]store.CacheEntry, error) {
+	rows, err := s.q.EvictionCandidates(ctx, maxBytes)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]store.CacheEntry, 0, len(rows))
 	for _, c := range rows {
-		out = append(out, toEntry(c))
+		out = append(out, toEntry(dbq.AudioCache(c)))
 	}
 	return out, nil
+}
+
+// DeleteCacheEntry implements store.CacheStore.
+func (s *Store) DeleteCacheEntry(ctx context.Context, key [32]byte, lastUsedAt time.Time) (bool, error) {
+	n, err := s.q.DeleteCacheEntry(ctx, dbq.DeleteCacheEntryParams{Key: key[:], LastUsedAt: lastUsedAt})
+	return n > 0, err
 }
 
 // ---- maintenance ----
@@ -352,4 +403,10 @@ func (s *Store) PurgeText(ctx context.Context) (int64, error) {
 // DeleteJobsBefore implements store.MaintenanceStore.
 func (s *Store) DeleteJobsBefore(ctx context.Context, t time.Time) (int64, error) {
 	return s.q.DeleteJobsBefore(ctx, t)
+}
+
+// FinishJob implements store.JobStore.
+func (s *Store) FinishJob(ctx context.Context, jobID string) (bool, error) {
+	n, err := s.q.FinishJob(ctx, jobID)
+	return n > 0, err
 }

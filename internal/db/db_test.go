@@ -41,8 +41,13 @@ func TestMigrateUpDownUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := db.MigrationStatus(ctx, pool)
-	if err != nil || len(st) != 1 || !strings.Contains(st[0], "applied") {
+	if err != nil || len(st) == 0 {
 		t.Fatalf("status %v %v", st, err)
+	}
+	for _, line := range st {
+		if !strings.Contains(line, "applied") {
+			t.Fatalf("not applied: %s", line)
+		}
 	}
 	if err := (db.Health{Pool: pool}).Check(ctx); err != nil {
 		t.Fatal(err)

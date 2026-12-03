@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"flag"
 	"strings"
 	"testing"
 
@@ -64,5 +65,22 @@ func TestBuildDepsEngines(t *testing.T) {
 	cfg.Engine = "sherpa"
 	if _, err := buildDeps(cfg); err == nil {
 		t.Fatal("expected error for sherpa before S3")
+	}
+}
+
+func TestSplitActionAcceptsBothOrders(t *testing.T) {
+	for _, args := range [][]string{{"down", "--yes"}, {"--yes", "down"}} {
+		action, rest := splitAction(args)
+		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		yes := fs.Bool("yes", false, "")
+		if err := fs.Parse(rest); err != nil {
+			t.Fatal(err)
+		}
+		if action == "" {
+			action = fs.Arg(0)
+		}
+		if action != "down" || !*yes {
+			t.Fatalf("%v: action %q yes %v", args, action, *yes)
+		}
 	}
 }

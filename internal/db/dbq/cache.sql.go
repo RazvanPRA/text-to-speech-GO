@@ -7,6 +7,7 @@ package dbq
 
 import (
 	"context"
+	"time"
 )
 
 const cacheTotalBytes = `-- name: CacheTotalBytes :one
@@ -20,28 +21,74 @@ func (q *Queries) CacheTotalBytes(ctx context.Context) (int64, error) {
 	return total, err
 }
 
-const evictCache = `-- name: EvictCache :many
-WITH ranked AS (
-    SELECT key, sum(bytes) OVER (ORDER BY last_used_at DESC, key) AS running
-    FROM audio_cache
-)
+const deleteCacheEntry = `-- name: DeleteCacheEntry :execrows
 DELETE FROM audio_cache a
-USING ranked r
-WHERE a.key = r.key AND r.running > $1::bigint
-RETURNING a.key, a.path, a.bytes, a.sample_rate, a.duration_ms, a.format, a.created_at, a.last_used_at
+WHERE a.key = $1 AND a.last_used_at = $2
+  AND NOT EXISTS (
+    SELECT 1 FROM sentences s
+    JOIN chapters c ON c.job_id = s.job_id AND c.idx = s.chapter
+    WHERE s.cache_key = a.key AND c.status <> 'delivered'
+  )
 `
 
-// Removes the least recently used entries beyond max_bytes and returns them,
-// so the caller can delete the files.
-func (q *Queries) EvictCache(ctx context.Context, maxBytes int64) ([]AudioCache, error) {
-	rows, err := q.db.Query(ctx, evictCache, maxBytes)
+type DeleteCacheEntryParams struct {
+	Key        []byte
+	LastUsedAt time.Time
+}
+
+// Second phase of eviction, after the file is gone. Skipped if the entry was
+// used again or became referenced in between.
+func (q *Queries) DeleteCacheEntry(ctx context.Context, arg DeleteCacheEntryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteCacheEntry, arg.Key, arg.LastUsedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const evictionCandidates = `-- name: EvictionCandidates :many
+WITH pinned AS (
+    SELECT a.key, a.bytes FROM audio_cache a
+    WHERE EXISTS (
+        SELECT 1 FROM sentences s
+        JOIN chapters c ON c.job_id = s.job_id AND c.idx = s.chapter
+        WHERE s.cache_key = a.key AND c.status <> 'delivered'
+    )
+),
+ranked AS (
+    SELECT a.key, a.path, a.bytes, a.sample_rate, a.duration_ms, a.format, a.created_at, a.last_used_at, sum(a.bytes) OVER (ORDER BY a.last_used_at DESC, a.key) AS running
+    FROM audio_cache a
+    WHERE a.key NOT IN (SELECT key FROM pinned)
+)
+SELECT r.key, r.path, r.bytes, r.sample_rate, r.duration_ms, r.format, r.created_at, r.last_used_at
+FROM ranked r
+WHERE (SELECT coalesce(sum(bytes), 0) FROM pinned) + r.running > $1::bigint
+ORDER BY r.last_used_at, r.key
+`
+
+type EvictionCandidatesRow struct {
+	Key        []byte
+	Path       string
+	Bytes      int64
+	SampleRate int32
+	DurationMs int32
+	Format     string
+	CreatedAt  time.Time
+	LastUsedAt time.Time
+}
+
+// Least recently used entries to drop so the total fits max_bytes. Audio
+// referenced by a chapter that is not delivered yet is pinned: it is never
+// a candidate, but its bytes still count against the cap.
+func (q *Queries) EvictionCandidates(ctx context.Context, maxBytes int64) ([]EvictionCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, evictionCandidates, maxBytes)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []AudioCache{}
+	items := []EvictionCandidatesRow{}
 	for rows.Next() {
-		var i AudioCache
+		var i EvictionCandidatesRow
 		if err := rows.Scan(
 			&i.Key,
 			&i.Path,

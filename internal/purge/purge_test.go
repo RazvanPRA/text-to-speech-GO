@@ -67,8 +67,12 @@ func TestRefusesPathsOutsideAudioDir(t *testing.T) {
 	var k [32]byte
 	_ = s.PutCache(ctx, store.CacheEntry{Key: k, Path: "../../" + filepath.Base(outside), Bytes: 10, Format: "aac"})
 	p := &Purger{Store: s, AudioDir: dir, MaxCacheBytes: 1}
-	if _, err := p.RunOnce(ctx); err == nil {
+	r, err := p.RunOnce(ctx)
+	if err == nil {
 		t.Fatal("expected an error for a path outside the audio dir")
+	}
+	if len(r.Orphans) != 1 {
+		t.Fatalf("orphan not reported: %+v", r)
 	}
 	if _, err := os.Stat(outside); err != nil {
 		t.Fatal("file outside the audio dir was removed")

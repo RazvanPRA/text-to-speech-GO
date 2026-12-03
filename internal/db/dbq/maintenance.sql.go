@@ -11,10 +11,17 @@ import (
 )
 
 const deleteJobsBefore = `-- name: DeleteJobsBefore :execrows
-DELETE FROM jobs WHERE updated_at < $1 AND status IN ('done', 'cancelled', 'open')
+DELETE FROM jobs j
+WHERE j.updated_at < $1
+  AND j.status IN ('done', 'cancelled', 'open')
+  AND (j.status <> 'done' OR NOT EXISTS (
+        SELECT 1 FROM chapters c
+        WHERE c.job_id = j.id AND c.status IN ('pending', 'synth', 'ready')))
 `
 
-// Old jobs whose work is over (done, cancelled, or abandoned while open).
+// Idle jobs whose work is over: done, cancelled, or abandoned while open.
+// A job with a chapter still pending, under synthesis or waiting for the
+// phone's ack is never deleted, however old.
 func (q *Queries) DeleteJobsBefore(ctx context.Context, updatedAt time.Time) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteJobsBefore, updatedAt)
 	if err != nil {
@@ -44,7 +51,7 @@ WHERE s.job_id = c.job_id AND s.chapter = c.idx
   AND s.text IS NOT NULL AND c.status = 'delivered'
 `
 
-// Safety net: text of delivered chapters and finished jobs must be gone.
+// Safety net: text of delivered chapters must be gone.
 func (q *Queries) PurgeDeliveredText(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeDeliveredText)
 	if err != nil {

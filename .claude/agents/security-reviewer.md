@@ -10,6 +10,8 @@ Checklist:
 - Tokens are 32 random bytes, stored only as a hash, compared with `subtle.ConstantTimeCompare`. A pairing code lasts at most 5 minutes, is single-use and is rate-limited.
 - The first message must be `hello` within 5 s. Limits: 400 chars per sentence, 30k sentences per job, 4 connections. WebSocket read limits are set.
 - No log, metric label, error string or panic can contain sentence text (grep `slog`, `log.`, `fmt.Errorf` and `%v` of request structs).
+- No `*pgconn.PgError` `Detail` (it holds the failing row, i.e. book text) and no `%+v` of requests or rows in logs or errors.
+- The store refuses a job id owned by another device (`ErrConflict`); the hub must only pass job ids of the authenticated device.
 - `sentences.text` is set to NULL on `chapter.ack` and by the purge job.
 - SQL goes only through sqlc or parameterized queries. Audio paths are content-addressed (hex), so a client-supplied path is impossible.
 - The openai-http engine accepts only localhost or private URLs. No secrets in the repo, the `.env` file or the compose file.

@@ -20,10 +20,11 @@ type chapterKey struct {
 }
 
 type sentence struct {
-	sha1    [20]byte
-	text    string
-	hasText bool
-	status  string
+	sha1     [20]byte
+	text     string
+	hasText  bool
+	status   string
+	cacheKey *[32]byte
 }
 
 // Store is the in-memory store. The zero value is not usable; call New.
@@ -140,6 +141,9 @@ func (s *Store) CreateJob(_ context.Context, nj store.NewJob) (store.Job, bool, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j, ok := s.jobs[nj.ID]; ok {
+		if j.DeviceID != nj.DeviceID {
+			return store.Job{}, false, store.ErrConflict
+		}
 		return j, false, nil
 	}
 	if nj.DeviceID != "" {
@@ -172,6 +176,11 @@ func (s *Store) GetJob(_ context.Context, id string) (store.Job, error) {
 func (s *Store) AddChapter(_ context.Context, jobID string, chapter int, in []store.SentenceInput) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, se := range in {
+		if !store.ValidText(se.Text) {
+			return store.ErrInvalidText
+		}
+	}
 	j, ok := s.jobs[jobID]
 	if !ok {
 		return store.ErrNotFound
@@ -194,6 +203,7 @@ func (s *Store) AddChapter(_ context.Context, jobID string, chapter int, in []st
 	c := s.chapters[k]
 	c.SentenceCount = len(m)
 	s.chapters[k] = c
+	s.touchJobLocked(jobID)
 	return nil
 }
 
@@ -227,10 +237,11 @@ func (s *Store) CancelJob(_ context.Context, jobID string) error {
 	if !ok {
 		return store.ErrNotFound
 	}
-	if j.Status == store.JobOpen || j.Status == store.JobQueued {
-		j.Status, j.UpdatedAt = store.JobCancelled, s.now()
-		s.jobs[jobID] = j
+	if j.Status != store.JobOpen && j.Status != store.JobQueued {
+		return nil // done or already cancelled: nothing to do
 	}
+	j.Status, j.UpdatedAt = store.JobCancelled, s.now()
+	s.jobs[jobID] = j
 	for k, m := range s.sentences {
 		if k.job != jobID {
 			continue
@@ -297,6 +308,7 @@ func (s *Store) MarkChapterReady(_ context.Context, jobID string, chapter int) (
 	t := s.now()
 	c.Status, c.ReadyAt = store.ChapterReady, &t
 	s.chapters[k] = c
+	s.touchJobLocked(jobID)
 	return true, nil
 }
 
@@ -315,7 +327,54 @@ func (s *Store) MarkChapterDelivered(_ context.Context, jobID string, chapter in
 	for _, se := range s.sentences[k] {
 		se.text, se.hasText = "", false
 	}
+	s.touchJobLocked(jobID)
 	return true, nil
+}
+
+// CompleteSentence implements store.JobStore.
+func (s *Store) CompleteSentence(_ context.Context, jobID string, chapter, idx int, cacheKey [32]byte, _ int) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := chapterKey{jobID, chapter}
+	se, ok := s.sentences[k][idx]
+	if !ok || (se.status != "pending" && se.status != "synth") {
+		return false, nil
+	}
+	key := cacheKey
+	se.status, se.cacheKey = "done", &key
+	c := s.chapters[k]
+	c.Done++
+	if c.Status == store.ChapterPending {
+		c.Status = store.ChapterSynth
+	}
+	s.chapters[k] = c
+	j := s.jobs[jobID]
+	j.Done++
+	s.jobs[jobID] = j
+	s.touchJobLocked(jobID)
+	return true, nil
+}
+
+func (s *Store) touchJobLocked(id string) {
+	if j, ok := s.jobs[id]; ok {
+		j.UpdatedAt = s.now()
+		s.jobs[id] = j
+	}
+}
+
+// pinnedLocked reports whether undelivered work still needs this audio.
+func (s *Store) pinnedLocked(key [32]byte) bool {
+	for k, m := range s.sentences {
+		if s.chapters[k].Status == store.ChapterDelivered {
+			continue
+		}
+		for _, se := range m {
+			if se.cacheKey != nil && *se.cacheKey == key {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Store) deleteJobLocked(id string) {
@@ -363,31 +422,51 @@ func (s *Store) CacheTotalBytes(context.Context) (int64, error) {
 	return n, nil
 }
 
-// EvictCache implements store.CacheStore.
-func (s *Store) EvictCache(_ context.Context, maxBytes int64) ([]store.CacheEntry, error) {
+// EvictionCandidates implements store.CacheStore.
+func (s *Store) EvictionCandidates(_ context.Context, maxBytes int64) ([]store.CacheEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	all := make([]store.CacheEntry, 0, len(s.cache))
+	var pinned int64
+	free := make([]store.CacheEntry, 0, len(s.cache))
 	for _, e := range s.cache {
-		all = append(all, e)
+		if s.pinnedLocked(e.Key) {
+			pinned += e.Bytes
+			continue
+		}
+		free = append(free, e)
 	}
 	// newest first, ties broken by key (same order as the SQL)
-	sort.Slice(all, func(i, j int) bool {
-		if !all[i].LastUsedAt.Equal(all[j].LastUsedAt) {
-			return all[i].LastUsedAt.After(all[j].LastUsedAt)
+	sort.Slice(free, func(i, j int) bool {
+		if !free[i].LastUsedAt.Equal(free[j].LastUsedAt) {
+			return free[i].LastUsedAt.After(free[j].LastUsedAt)
 		}
-		return bytes.Compare(all[i].Key[:], all[j].Key[:]) < 0
+		return bytes.Compare(free[i].Key[:], free[j].Key[:]) < 0
 	})
-	var running int64
+	running := pinned
 	out := []store.CacheEntry{}
-	for _, e := range all {
+	for _, e := range free {
 		running += e.Bytes
 		if running > maxBytes {
-			delete(s.cache, e.Key)
 			out = append(out, e)
 		}
 	}
+	// oldest first, like the SQL
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
 	return out, nil
+}
+
+// DeleteCacheEntry implements store.CacheStore.
+func (s *Store) DeleteCacheEntry(_ context.Context, key [32]byte, lastUsedAt time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.cache[key]
+	if !ok || !e.LastUsedAt.Equal(lastUsedAt) || s.pinnedLocked(key) {
+		return false, nil
+	}
+	delete(s.cache, key)
+	return true, nil
 }
 
 // ---- maintenance ----
@@ -419,11 +498,34 @@ func (s *Store) DeleteJobsBefore(_ context.Context, t time.Time) (int64, error) 
 	var n int64
 	for id, j := range s.jobs {
 		old := j.UpdatedAt.Before(t)
-		over := j.Status == store.JobDone || j.Status == store.JobCancelled || j.Status == store.JobOpen
+		over := j.Status == store.JobCancelled || j.Status == store.JobOpen ||
+			(j.Status == store.JobDone && !s.hasUndeliveredLocked(id))
 		if old && over {
 			s.deleteJobLocked(id)
 			n++
 		}
 	}
 	return n, nil
+}
+
+func (s *Store) hasUndeliveredLocked(jobID string) bool {
+	for k, c := range s.chapters {
+		if k.job == jobID && (c.Status == store.ChapterPending || c.Status == store.ChapterSynth || c.Status == store.ChapterReady) {
+			return true
+		}
+	}
+	return false
+}
+
+// FinishJob implements store.JobStore.
+func (s *Store) FinishJob(_ context.Context, jobID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, ok := s.jobs[jobID]
+	if !ok || j.Status != store.JobQueued {
+		return false, nil
+	}
+	j.Status, j.UpdatedAt = store.JobDone, s.now()
+	s.jobs[jobID] = j
+	return true, nil
 }

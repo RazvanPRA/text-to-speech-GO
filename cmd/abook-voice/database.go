@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -40,10 +41,14 @@ func openDatabase(ctx context.Context, cfg config.Config, log *slog.Logger) (*pg
 // runMigrate: abook-voice migrate [up|down|status]. "down" rolls back to an
 // empty schema and needs --yes.
 func runMigrate(ctx context.Context, args []string, out io.Writer) error {
+	action, rest := splitAction(args)
 	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	yes := fs.Bool("yes", false, "confirm `down` (drops every table)")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(rest); err != nil {
 		return err
+	}
+	if action == "" {
+		action = fs.Arg(0)
 	}
 	cfg, err := config.Load(os.Getenv("ABV_CONFIG"))
 	if err != nil {
@@ -52,13 +57,15 @@ func runMigrate(ctx context.Context, args []string, out io.Writer) error {
 	if cfg.DatabaseURL == "" {
 		return errors.New("ABV_DATABASE_URL is not set")
 	}
-	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	octx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	pool, err := db.Open(octx, cfg.DatabaseURL)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 
-	switch action := fs.Arg(0); action {
+	switch action {
 	case "", "up":
 		if err := db.Migrate(ctx, pool); err != nil {
 			return err
@@ -82,4 +89,13 @@ func runMigrate(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, line)
 	}
 	return nil
+}
+
+// splitAction accepts the action before or after the flags:
+// "down --yes" and "--yes down" both work.
+func splitAction(args []string) (string, []string) {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return args[0], args[1:]
+	}
+	return "", args
 }

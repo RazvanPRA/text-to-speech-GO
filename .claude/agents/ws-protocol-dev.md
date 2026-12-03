@@ -12,6 +12,7 @@ Rules specific to you:
 - `docs/protocol.md` is the source of truth. A protocol change updates the doc, the golden files and the code in the **same** commit. Tell the caller to run `contract-auditor`.
 - Frames are little-endian: `"ABK2" | jobLen u8 | jobId | chapter u32 | idx u32 | textSha1[20] | durationMs u32 | rate u32 | format u8 | len u32 | data`.
 - At most 2 chapters in flight per device before an ack. Unacked chapters are resent on reconnect, and duplicate acks do nothing.
+- Validate sentence text at the protocol edge: reject invalid UTF-8 and NUL bytes (the store also refuses them with `ErrInvalidText`). Never log `%+v` of a request or the `Detail` of a `*pgconn.PgError` from sentence writes: Postgres puts the failing row (book text) there.
 - The first message must be `hello` within 5 s. Compare tokens in constant time (the helpers are in `internal/auth`).
 
 ## Repo rules (always)

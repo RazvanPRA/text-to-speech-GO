@@ -38,6 +38,7 @@ type Report struct {
 	Evicted      int
 	FilesRemoved int
 	BytesFreed   int64
+	Orphans      []string // rows deleted but files that could not be removed (for manual clean-up)
 }
 
 // RunOnce performs one clean-up pass. It keeps going after a failed step and
@@ -59,19 +60,46 @@ func (p *Purger) RunOnce(ctx context.Context) (Report, error) {
 		errs = append(errs, err)
 	}
 	if p.MaxCacheBytes > 0 {
-		gone, err := p.Store.EvictCache(ctx, p.MaxCacheBytes)
-		errs = append(errs, err)
-		r.Evicted = len(gone)
-		for _, e := range gone {
-			r.BytesFreed += e.Bytes
-			removed, err := p.removeFile(e.Path)
-			errs = append(errs, err)
-			if removed {
-				r.FilesRemoved++
-			}
-		}
+		errs = append(errs, p.evict(ctx, &r))
 	}
 	return r, errors.Join(errs...)
+}
+
+// evict is two-phase: the row goes first, only if the entry was not used again
+// and is not pinned by an undelivered chapter (checked atomically in the
+// store), then the file. A file that cannot be removed is reported as an
+// orphan, never silently forgotten.
+//
+// TODO(S5): cache writes and this eviction must share an advisory lock, so a
+// file re-created between the two phases is never removed.
+func (p *Purger) evict(ctx context.Context, r *Report) error {
+	cands, err := p.Store.EvictionCandidates(ctx, p.MaxCacheBytes)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range cands {
+		if ctx.Err() != nil {
+			return errors.Join(append(errs, ctx.Err())...)
+		}
+		ok, err := p.Store.DeleteCacheEntry(ctx, e.Key, e.LastUsedAt)
+		if err != nil || !ok {
+			errs = append(errs, err)
+			continue
+		}
+		r.Evicted++
+		r.BytesFreed += e.Bytes
+		removed, err := p.removeFile(e.Path)
+		if err != nil {
+			r.Orphans = append(r.Orphans, e.Path)
+			errs = append(errs, err)
+			continue
+		}
+		if removed {
+			r.FilesRemoved++
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // removeFile deletes a cache file. Paths come from the database but are
@@ -103,7 +131,7 @@ func (p *Purger) Run(ctx context.Context) {
 		r, err := p.RunOnce(ctx)
 		if p.Log != nil {
 			attrs := []any{"textPurged", r.TextPurged, "jobsDeleted", r.JobsDeleted,
-				"evicted", r.Evicted, "filesRemoved", r.FilesRemoved, "bytesFreed", r.BytesFreed}
+				"evicted", r.Evicted, "filesRemoved", r.FilesRemoved, "bytesFreed", r.BytesFreed, "orphans", r.Orphans}
 			if err != nil {
 				p.Log.Error("purge", append(attrs, "err", err)...)
 			} else {

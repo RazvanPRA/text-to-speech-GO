@@ -48,7 +48,8 @@ SET status = CASE WHEN status IN ('pending', 'synth') THEN 'cancelled' ELSE stat
 WHERE job_id = $1;
 
 -- name: ListJobsByDevice :many
-SELECT * FROM jobs WHERE device_id = $1 ORDER BY created_at;
+-- A NULL device_id lists the jobs that are not bound to a device.
+SELECT * FROM jobs WHERE device_id IS NOT DISTINCT FROM sqlc.narg(device_id) ORDER BY created_at;
 
 -- name: ListChapters :many
 SELECT * FROM chapters WHERE job_id = $1 ORDER BY idx;
@@ -69,3 +70,24 @@ WHERE job_id = $1 AND chapter = $2 AND text IS NOT NULL;
 -- For tests and the scheduler: sentences with their (possibly purged) text.
 SELECT idx, text_sha1, text, status FROM sentences
 WHERE job_id = $1 AND chapter = $2 ORDER BY idx;
+
+-- name: TouchJob :exec
+-- Every chapter submission, transition and ack counts as activity.
+UPDATE jobs SET updated_at = now() WHERE id = $1;
+
+-- name: CompleteSentence :execrows
+UPDATE sentences
+SET status = 'done', cache_key = sqlc.arg(cache_key), duration_ms = sqlc.arg(duration_ms), error_code = NULL
+WHERE job_id = sqlc.arg(job_id) AND chapter = sqlc.arg(chapter) AND idx = sqlc.arg(idx)
+  AND status IN ('pending', 'synth');
+
+-- name: BumpChapterDone :exec
+UPDATE chapters
+SET done = done + 1, status = CASE WHEN status = 'pending' THEN 'synth' ELSE status END
+WHERE job_id = $1 AND idx = $2;
+
+-- name: BumpJobDone :exec
+UPDATE jobs SET done = done + 1, updated_at = now() WHERE id = $1;
+
+-- name: FinishJob :execrows
+UPDATE jobs SET status = 'done', updated_at = now() WHERE id = $1 AND status = 'queued';

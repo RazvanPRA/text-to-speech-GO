@@ -51,7 +51,11 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 			Interval:      cfg.Maintenance.Interval,
 			Log:           log,
 		}
-		go purger.Run(ctx)
+		// Stop and wait for the purger before the deferred pool.Close runs.
+		pctx, stopPurge := context.WithCancel(ctx)
+		purgeDone := make(chan struct{})
+		go func() { defer close(purgeDone); purger.Run(pctx) }()
+		defer func() { stopPurge(); <-purgeDone }()
 	}
 	// Request contexts are NOT tied to the signal context, so in-flight
 	// requests can drain during Shutdown; they are cancelled after it.

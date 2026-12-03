@@ -33,6 +33,15 @@ func Run(t *testing.T, newStore Factory) {
 		{"EvictCacheLRU", testEvict},
 		{"Maintenance", testMaintenance},
 		{"ConcurrentAddChapter", testConcurrentAddChapter},
+		{"CreateJobOtherDeviceConflicts", testCreateJobOtherDevice},
+		{"UnboundJobsListing", testUnboundJobs},
+		{"InvalidTextRejected", testInvalidText},
+		{"CompleteSentenceCounts", testCompleteSentence},
+		{"EvictionSkipsUndeliveredAudio", testEvictPinned},
+		{"DeleteCacheEntryStale", testDeleteStale},
+		{"DoneJobWithUndeliveredChapterKept", testDoneJobKept},
+		{"CancelDoneJobIsNoop", testCancelDone},
+		{"ActivityBumpsUpdatedAt", testActivityBumps},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -274,7 +283,7 @@ func testEvict(t *testing.T, s store.Store) {
 	// Using 1 makes it the most recent: LRU order is now 2, 3, 4, 1.
 	_, err := s.GetCache(ctx, key(1))
 	must(t, err)
-	gone, err := s.EvictCache(ctx, 250)
+	gone, err := evict(s, 250)
 	must(t, err)
 	if len(gone) != 2 {
 		t.Fatalf("evicted %d", len(gone))
@@ -287,7 +296,7 @@ func testEvict(t *testing.T, s store.Store) {
 	if total != 200 {
 		t.Fatalf("total after evict %d", total)
 	}
-	if gone, _ := s.EvictCache(ctx, 1000); len(gone) != 0 {
+	if gone, _ := evict(s, 1000); len(gone) != 0 {
 		t.Fatalf("evicted under the cap: %d", len(gone))
 	}
 }
@@ -344,5 +353,197 @@ func testConcurrentAddChapter(t *testing.T, s store.Store) {
 	must(t, err)
 	if j.Total != 16 {
 		t.Fatalf("total %d (duplicates or losses)", j.Total)
+	}
+}
+
+// evict runs both eviction phases and returns what was deleted.
+func evict(s store.Store, maxBytes int64) ([]store.CacheEntry, error) {
+	cands, err := s.EvictionCandidates(ctx, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	out := []store.CacheEntry{}
+	for _, e := range cands {
+		ok, err := s.DeleteCacheEntry(ctx, e.Key, e.LastUsedAt)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func queuedJob(t *testing.T, s store.Store, id string, texts ...string) {
+	t.Helper()
+	_, _, err := s.CreateJob(ctx, newJob(id, ""))
+	must(t, err)
+	must(t, s.AddChapter(ctx, id, 0, sentences(texts...)))
+	_, err = s.CloseJob(ctx, id)
+	must(t, err)
+}
+
+func testCreateJobOtherDevice(t *testing.T, s store.Store) {
+	a, err := s.CreateDevice(ctx, "a", []byte("ha"))
+	must(t, err)
+	b, err := s.CreateDevice(ctx, "b", []byte("hb"))
+	must(t, err)
+	_, _, err = s.CreateJob(ctx, newJob("job-1", a.ID))
+	must(t, err)
+	if _, _, err := s.CreateJob(ctx, newJob("job-1", b.ID)); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("other device: %v", err)
+	}
+	if _, _, err := s.CreateJob(ctx, newJob("job-1", "")); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("unbound reuse: %v", err)
+	}
+	if _, created, err := s.CreateJob(ctx, newJob("job-1", a.ID)); err != nil || created {
+		t.Fatalf("same device: %v %v", created, err)
+	}
+}
+
+func testUnboundJobs(t *testing.T, s store.Store) {
+	d, err := s.CreateDevice(ctx, "a", []byte("ha"))
+	must(t, err)
+	_, _, err = s.CreateJob(ctx, newJob("bound", d.ID))
+	must(t, err)
+	_, _, err = s.CreateJob(ctx, newJob("unbound", ""))
+	must(t, err)
+	jobs, err := s.ListJobsByDevice(ctx, "")
+	must(t, err)
+	if len(jobs) != 1 || jobs[0].ID != "unbound" {
+		t.Fatalf("unbound listing %+v", jobs)
+	}
+}
+
+func testInvalidText(t *testing.T, s store.Store) {
+	_, _, err := s.CreateJob(ctx, newJob("job-1", ""))
+	must(t, err)
+	for _, bad := range []string{"nul\x00byte", "bad\xffutf8"} {
+		err := s.AddChapter(ctx, "job-1", 0, sentences("fine.", bad))
+		if !errors.Is(err, store.ErrInvalidText) {
+			t.Fatalf("%q: %v", bad, err)
+		}
+	}
+	if chs, _ := s.ListChapters(ctx, "job-1"); len(chs) != 0 {
+		t.Fatalf("partial chapter stored: %+v", chs)
+	}
+	must(t, s.AddChapter(ctx, "job-1", 0, sentences("Ăștia sunt diacritice — ok.")))
+}
+
+func testCompleteSentence(t *testing.T, s store.Store) {
+	queuedJob(t, s, "job-1", "a.", "b.")
+	ok, err := s.CompleteSentence(ctx, "job-1", 0, 0, key(9), 1200)
+	must(t, err)
+	if !ok {
+		t.Fatal("first completion")
+	}
+	if ok, _ := s.CompleteSentence(ctx, "job-1", 0, 0, key(9), 1200); ok {
+		t.Fatal("repeat completion counted")
+	}
+	if ok, _ := s.CompleteSentence(ctx, "job-1", 0, 7, key(9), 1); ok {
+		t.Fatal("unknown sentence completed")
+	}
+	chs, _ := s.ListChapters(ctx, "job-1")
+	j, _ := s.GetJob(ctx, "job-1")
+	if chs[0].Done != 1 || chs[0].Status != store.ChapterSynth || j.Done != 1 {
+		t.Fatalf("chapter %+v job done %d", chs[0], j.Done)
+	}
+	ss, _ := s.ChapterSentences(ctx, "job-1", 0)
+	if ss[0].Status != "done" || ss[1].Status != "pending" {
+		t.Fatalf("statuses %s %s", ss[0].Status, ss[1].Status)
+	}
+}
+
+func testEvictPinned(t *testing.T, s store.Store) {
+	must(t, s.PutCache(ctx, entry(1, 100))) // used by the job below
+	time.Sleep(2 * time.Millisecond)
+	must(t, s.PutCache(ctx, entry(2, 100)))
+	time.Sleep(2 * time.Millisecond)
+	must(t, s.PutCache(ctx, entry(3, 100)))
+	queuedJob(t, s, "job-1", "a.")
+	_, err := s.CompleteSentence(ctx, "job-1", 0, 0, key(1), 10)
+	must(t, err)
+
+	// Cap 150: entry 1 is the oldest but pinned (chapter not delivered).
+	// Its 100 bytes still count, so 2 and 3 must both go.
+	gone, err := evict(s, 150)
+	must(t, err)
+	if len(gone) != 2 || gone[0].Key[0] != 2 || gone[1].Key[0] != 3 {
+		t.Fatalf("evicted %v", keysOf(gone))
+	}
+	if _, err := s.GetCache(ctx, key(1)); err != nil {
+		t.Fatalf("pinned audio evicted: %v", err)
+	}
+	// Once the chapter is delivered the audio is no longer pinned.
+	_, _ = s.MarkChapterReady(ctx, "job-1", 0)
+	_, _ = s.MarkChapterDelivered(ctx, "job-1", 0)
+	gone, err = evict(s, 0)
+	must(t, err)
+	if len(gone) != 1 || gone[0].Key[0] != 1 {
+		t.Fatalf("after delivery %v", keysOf(gone))
+	}
+}
+
+func keysOf(es []store.CacheEntry) []byte {
+	out := make([]byte, len(es))
+	for i, e := range es {
+		out[i] = e.Key[0]
+	}
+	return out
+}
+
+func testDeleteStale(t *testing.T, s store.Store) {
+	must(t, s.PutCache(ctx, entry(1, 100)))
+	cands, err := s.EvictionCandidates(ctx, 0)
+	must(t, err)
+	if len(cands) != 1 {
+		t.Fatalf("candidates %d", len(cands))
+	}
+	time.Sleep(2 * time.Millisecond)
+	_, err = s.GetCache(ctx, key(1)) // used again between the two phases
+	must(t, err)
+	if ok, err := s.DeleteCacheEntry(ctx, cands[0].Key, cands[0].LastUsedAt); err != nil || ok {
+		t.Fatalf("stale delete: %v %v", ok, err)
+	}
+	if _, err := s.GetCache(ctx, key(1)); err != nil {
+		t.Fatal("entry deleted although used again")
+	}
+}
+
+func testDoneJobKept(t *testing.T, s store.Store) {
+	queuedJob(t, s, "job-1", "a.")
+	if ok, err := s.FinishJob(ctx, "job-1"); err != nil || !ok {
+		t.Fatalf("finish: %v %v", ok, err)
+	}
+	_, _ = s.MarkChapterReady(ctx, "job-1", 0) // pushed, phone away
+	if n, err := s.DeleteJobsBefore(ctx, time.Now().Add(time.Hour)); err != nil || n != 0 {
+		t.Fatalf("deleted a done job with an unacked chapter: %d %v", n, err)
+	}
+	_, _ = s.MarkChapterDelivered(ctx, "job-1", 0)
+	if n, err := s.DeleteJobsBefore(ctx, time.Now().Add(time.Hour)); err != nil || n != 1 {
+		t.Fatalf("fully delivered job kept: %d %v", n, err)
+	}
+}
+
+func testCancelDone(t *testing.T, s store.Store) {
+	queuedJob(t, s, "job-1", "a.")
+	_, _ = s.FinishJob(ctx, "job-1")
+	must(t, s.CancelJob(ctx, "job-1"))
+	j, _ := s.GetJob(ctx, "job-1")
+	ss, _ := s.ChapterSentences(ctx, "job-1", 0)
+	if j.Status != store.JobDone || !ss[0].HasText {
+		t.Fatalf("cancel changed a done job: %s hasText=%v", j.Status, ss[0].HasText)
+	}
+}
+
+func testActivityBumps(t *testing.T, s store.Store) {
+	j, _, err := s.CreateJob(ctx, newJob("job-1", ""))
+	must(t, err)
+	time.Sleep(5 * time.Millisecond)
+	must(t, s.AddChapter(ctx, "job-1", 0, sentences("a.")))
+	after, _ := s.GetJob(ctx, "job-1")
+	if !after.UpdatedAt.After(j.UpdatedAt) {
+		t.Fatal("AddChapter did not bump updated_at")
 	}
 }

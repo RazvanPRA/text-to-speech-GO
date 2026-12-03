@@ -9,6 +9,31 @@ import (
 	"context"
 )
 
+const bumpChapterDone = `-- name: BumpChapterDone :exec
+UPDATE chapters
+SET done = done + 1, status = CASE WHEN status = 'pending' THEN 'synth' ELSE status END
+WHERE job_id = $1 AND idx = $2
+`
+
+type BumpChapterDoneParams struct {
+	JobID string
+	Idx   int32
+}
+
+func (q *Queries) BumpChapterDone(ctx context.Context, arg BumpChapterDoneParams) error {
+	_, err := q.db.Exec(ctx, bumpChapterDone, arg.JobID, arg.Idx)
+	return err
+}
+
+const bumpJobDone = `-- name: BumpJobDone :exec
+UPDATE jobs SET done = done + 1, updated_at = now() WHERE id = $1
+`
+
+func (q *Queries) BumpJobDone(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, bumpJobDone, id)
+	return err
+}
+
 const cancelJob = `-- name: CancelJob :execrows
 UPDATE jobs SET status = 'cancelled', updated_at = now()
 WHERE id = $1 AND status IN ('open', 'queued')
@@ -106,6 +131,47 @@ func (q *Queries) CloseJob(ctx context.Context, id string) (Job, error) {
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const completeSentence = `-- name: CompleteSentence :execrows
+UPDATE sentences
+SET status = 'done', cache_key = $1, duration_ms = $2, error_code = NULL
+WHERE job_id = $3 AND chapter = $4 AND idx = $5
+  AND status IN ('pending', 'synth')
+`
+
+type CompleteSentenceParams struct {
+	CacheKey   []byte
+	DurationMs *int32
+	JobID      string
+	Chapter    int32
+	Idx        int32
+}
+
+func (q *Queries) CompleteSentence(ctx context.Context, arg CompleteSentenceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, completeSentence,
+		arg.CacheKey,
+		arg.DurationMs,
+		arg.JobID,
+		arg.Chapter,
+		arg.Idx,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const finishJob = `-- name: FinishJob :execrows
+UPDATE jobs SET status = 'done', updated_at = now() WHERE id = $1 AND status = 'queued'
+`
+
+func (q *Queries) FinishJob(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, finishJob, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getJob = `-- name: GetJob :one
@@ -263,9 +329,10 @@ func (q *Queries) ListChapters(ctx context.Context, jobID string) ([]Chapter, er
 }
 
 const listJobsByDevice = `-- name: ListJobsByDevice :many
-SELECT id, device_id, book_id, model, voice, lang, priority, status, chapter_count, total, done, created_at, updated_at FROM jobs WHERE device_id = $1 ORDER BY created_at
+SELECT id, device_id, book_id, model, voice, lang, priority, status, chapter_count, total, done, created_at, updated_at FROM jobs WHERE device_id IS NOT DISTINCT FROM $1 ORDER BY created_at
 `
 
+// A NULL device_id lists the jobs that are not bound to a device.
 func (q *Queries) ListJobsByDevice(ctx context.Context, deviceID *string) ([]Job, error) {
 	rows, err := q.db.Query(ctx, listJobsByDevice, deviceID)
 	if err != nil {
@@ -389,5 +456,15 @@ type RefreshChapterCountParams struct {
 
 func (q *Queries) RefreshChapterCount(ctx context.Context, arg RefreshChapterCountParams) error {
 	_, err := q.db.Exec(ctx, refreshChapterCount, arg.JobID, arg.Idx)
+	return err
+}
+
+const touchJob = `-- name: TouchJob :exec
+UPDATE jobs SET updated_at = now() WHERE id = $1
+`
+
+// Every chapter submission, transition and ack counts as activity.
+func (q *Queries) TouchJob(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, touchJob, id)
 	return err
 }
