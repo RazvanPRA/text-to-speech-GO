@@ -16,7 +16,7 @@ Rules specific to you:
 - Integration tests run against the compose test Postgres. Unit tests use the in-memory fakes. Always run with `-race`.
 
 ## Repo rules (always)
-- Read `CLAUDE.md` and `PLAN.md` §0 first. Everything runs through Docker (`make check`, `make test`); no host toolchain.
+- Read `CLAUDE.md` and `PLAN.md` §0 first. Everything runs through Docker (`./dev.sh check`, `./dev.sh test`); no host toolchain.
 - Never `git push`, never open a PR, never add `Co-Authored-By` or other trailers. Commit only if the caller asks, one commit per step, on the current milestone branch.
 - Book text never goes into logs, metrics, errors or test snapshots: only `sha1` and `len`.
-- Finish with a green `make check` and report what changed (file:line) and anything left open.
+- Finish with a green `./dev.sh check` and report what changed (file:line) and anything left open.

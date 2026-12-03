@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Single entry point for local work (Git Bash on Windows, or Linux).
+# Everything runs in Docker; `make <target>` calls this script.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+compose() { docker compose "$@"; }
+tools() { compose --profile tools run --rm -T tools "$@"; }
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  up)     compose up -d --build "$@" ;;
+  down)   compose down "$@" ;;
+  logs)   compose logs -f --tail=200 "${@:-server}" ;;
+  ps)     compose ps ;;
+  psql)   compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' ;;
+  tools)  compose --profile tools build tools ;;
+  fmt)    tools sh -c 'gofmt -w $(git ls-files "*.go" 2>/dev/null || find . -name "*.go")' ;;
+  lint)   tools golangci-lint run ./... ;;
+  test)   tools go test -race -count=1 "${@:-./...}" ;;
+  check)
+    tools sh -c '
+      set -e
+      echo "== gofmt";  out=$(gofmt -l .); [ -z "$out" ] || { echo "$out"; exit 1; }
+      echo "== go vet"; go vet ./...
+      echo "== lint";   golangci-lint run ./...
+      echo "== test";   go test -race -count=1 ./...
+    ' ;;
+  e2e)    echo "e2e arrives in S6 (CLI client against the compose stack)"; exit 0 ;;
+  health) curl -fsS "http://127.0.0.1:7878/healthz"; echo ;;
+  help|*)
+    cat <<'EOF'
+usage: ./dev.sh <command>
+  up | down | logs [svc] | ps | psql | health   compose stack
+  check                                          gofmt + vet + golangci-lint + go test -race (in Docker)
+  lint | test [pkgs] | fmt                       single steps (in Docker)
+  tools                                          rebuild the toolbox image
+  e2e                                            end-to-end (S6)
+EOF
+    ;;
+esac

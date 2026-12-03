@@ -6,11 +6,11 @@ A Go TTS server that runs locally in Docker, with PostgreSQL. It pushes generate
 - **Never `git push`. Never create a PR.** The owner does both.
 - Commits use the repo's local identity (`Razvan Prajanu`). There is no Claude author, no `Co-Authored-By` and no other trailer.
 - **One branch per milestone**: `s<N>-<name>` (for example `s1-database`), created from `main`, or from the previous milestone's branch if that one isn't merged yet.
-- **One commit per step**, made only after a green `make check`. Messages are imperative and end with the step, for example `Add Postgres job queue (S5 step 3)`.
+- **One commit per step**, made only after a green `./dev.sh check`. Messages are imperative and end with the step, for example `Add Postgres job queue (S5 step 3)`.
 - `.gitattributes` forces LF.
 
 ## Running things
-- No Go, gcc or Python toolchain is used on the host: **everything runs through Docker** (`make check`, `make test`, `make up`, `make psql`, ...).
+- No Go, gcc or Python toolchain is used on the host: **everything runs through Docker** via `./dev.sh <cmd>` (`check`, `test`, `lint`, `up`, `down`, `logs`, `psql`, `health`). `make <cmd>` is a thin wrapper for Linux CI; `make` is not installed on the Windows PC.
 - The `fake` engine (`internal/engine/fake`) is used for every test that doesn't need a real model.
 
 ## Code rules

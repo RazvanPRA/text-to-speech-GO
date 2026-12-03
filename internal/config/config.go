@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -55,7 +56,7 @@ func Default() Config {
 func Load(path string) (Config, error) {
 	cfg := Default()
 	if path != "" {
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // operator-supplied config path
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			// a missing file is fine: defaults + env

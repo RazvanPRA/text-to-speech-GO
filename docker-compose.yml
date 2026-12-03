@@ -38,7 +38,22 @@ services:
       - models:/data/models
       - audio:/data/audio
 
+  # Dev/CI toolbox. Used by ./dev.sh check|lint|test, never started by `up`.
+  tools:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: tools.Dockerfile
+    image: abook-voice-tools:dev
+    working_dir: /src
+    volumes:
+      - .:/src
+      - gomod:/go/pkg/mod
+      - gocache:/root/.cache
+
 volumes:
   pgdata:
   models:
   audio:
+  gomod:
+  gocache:
