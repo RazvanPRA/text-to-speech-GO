@@ -2,6 +2,20 @@
 
 A Go server that runs on a PC on the home network. It generates text-to-speech with **any voice model** (Kokoro, Piper, Matcha, Kitten, XTTS, F5-TTS…) and streams the audio to the phone over a WebSocket. The first client is the ABook app. It sends the sentences of a chapter and puts the audio it receives into its prepared-audio cache, so the player doesn't change.
 
+## 0. Owner decisions, 2026-12-03 (they replace any older text below that conflicts with them)
+
+| Before | Now |
+| --- | --- |
+| A native binary on Windows | **Everything runs in Docker** (`docker compose up`). cgo builds inside a Linux build image. The host needs no gcc or Python. |
+| The server keeps no jobs or text | **PostgreSQL 17 (in Docker) is the database for the whole process**: devices, jobs, chapters, sentences, audio cache, deliveries. Sentence text is stored until the phone acks its chapter, then purged (`text = NULL`). Text never appears in logs. |
+| Per-sentence streaming; the client resends what is missing on reconnect | **Delivery is per chapter and resumable.** The phone submits a whole book, and the server works in the background through a Postgres queue (`SKIP LOCKED`). Each finished chapter is pushed over the WebSocket, with progress after each sentence. The server resends unacked chapters on reconnect and resumes work after a restart. |
+| Wire format `pcm16` only | `aac` (AAC-LC mono `.m4a`, written straight into the phone's `AudioCache`) is preferred, with `pcm16` as the fallback. |
+| mDNS discovery | Docker Desktop's bridge network can't announce mDNS, so pairing uses a QR code or a manual entry of `HOST_LAN_IP`. mDNS stays optional for a native run. |
+| GPU is a risk | Optional compose profile `gpu` (a CUDA image of sherpa-onnx, NVIDIA through WSL2; the PC has an RTX 4050). |
+| The ABook client is unspecified | **Native Kotlin** (OkHttp WebSocket inside `AbookTts`, writing to `AudioCache`). JavaScript only gets status and progress events. |
+
+The milestones in §6 and the protocol in §4 have been updated to match. Git rules are in `CLAUDE.md`.
+
 ## 1. Goal and scope
 
 **Goal**
@@ -12,7 +26,7 @@ A Go server that runs on a PC on the home network. It generates text-to-speech w
 **Out of scope**
 - The cloud. The server listens on the LAN only. It never sends text out and uses no external API keys.
 - Accounts and multiple users. There is one owner, paired with a token.
-- Storing books. The server receives sentences, not PDFs, and doesn't keep the text.
+- Storing books. The server receives sentences, not PDFs, and keeps the text only until the phone acks the chapter (see §0).
 
 ## 2. Decisions
 
@@ -120,6 +134,24 @@ The voice keys and `sid`s are the ones in ABook's `NeuralModels.kt`, so the audi
 
 The full specification lives in `docs/protocol.md`, guarded by golden tests.
 
+**v1 as decided on 2026-12-03 (replaces the older table further down):**
+
+| Direction | Message | Contents |
+| --- | --- | --- |
+| C → S | `hello` | `token`, `deviceId`, `client`, `protocol: 1`, `formats: ["aac","pcm16"]` |
+| S → C | `welcome` | `server`, `format`, `models[]`, `jobs[]` (`jobId`, `status`, `done`, `total`, `undeliveredChapters[]`) |
+| C → S | `job.open` → `job.chapter` ×N → `job.close` | `jobId`, `bookId`, `model`, `voice`, `lang`, `priority`, `chapterCount`; then each chapter as `{chapter, sentences:[{idx,text}]}` |
+| S → C | `job.accepted` | `jobId`, `total`, `cached` |
+| S → C | `job.progress` | `jobId`, `chapter`, `done`, `total`, `rtf` (throttled) |
+| S → C | `chapter.begin` → binary `audio` ×N → `chapter.end` | one finished chapter |
+| C → S | `chapter.ack` | `jobId`, `chapter`: marks the chapter delivered and purges its text |
+| C → S | `job.cancel`, `job.priority` | move a chapter forward (the user opened it) |
+| S → C | `sentence.error`, `job.done`, `error` | |
+
+Binary frame `ABK2`: `magic "ABK2" | jobLen u8 | jobId | chapter u32 | idx u32 | textSha1 [20] | durationMs u32 | rate u32 | format u8 (1=pcm16, 2=aac) | len u32 | data`. The fields `textSha1` and `durationMs` give the phone's cache file name `<sha1>_<ms>.m4a` directly. At most 2 chapters are in flight before an ack arrives.
+
+*The original draft (ABK1, per sentence) is kept below for reference:*
+
 **WebSocket `/v1/ws`.** Control messages are JSON text frames, and audio comes in binary frames.
 
 | Direction | Message | Contents |
@@ -165,7 +197,25 @@ data    []byte
 
 ## 6. Milestones
 
-Each milestone ends with a green `make check` (`go vet`, `golangci-lint`, `go test ./...`) and a separate commit.
+Each milestone has **its own branch** (`s<N>-<name>`). Each step ends with a green `make check` (run in Docker: `go vet`, `golangci-lint`, `go test -race ./...`) and its own commit.
+
+| Milestone | Branch | What it delivers | Done when |
+| --- | --- | --- | --- |
+| **S0 Foundation + Docker** | `s0-foundation` | CLAUDE.md, agents, go.mod, CLI skeleton, config, Dockerfile, compose (server + postgres), Makefile, lint, `fake` engine, `/healthz`, CI | `docker compose up` gives a healthy `/healthz`; `make check` is green |
+| **S1 Database** | `s1-database` | pgx, goose migrations, sqlc, tables (devices, jobs, chapters, sentences, audio_cache), stores, purge job | migrations apply up and down; store tests pass with `-race` |
+| **S2 Models** | `s2-models` | manifest, `models list/fetch/verify`, pinned SHA-256 for Kokoro and Piper | a corrupt file is refused |
+| **S3 Sherpa** | `s3-sherpa` | sherpa-onnx-go 1.13.8 in the image, Kokoro and Piper, `say`, parity test | the WAV sounds right; parity RMS is under the threshold |
+| **S4 Audio** | `s4-audio` | PCM16, WAV, resample, normalize, AAC `.m4a`, audio volume | tests on synthetic signals |
+| **S5 Queue** | `s5-queue` | Postgres SKIP LOCKED queue, priorities, retries, cancel, restart recovery, LISTEN/NOTIFY | killing the server mid-job and restarting finishes the job with no duplicates |
+| **S6 Protocol + WS push** | `s6-protocol` | `docs/protocol.md`, hub, chapter push and ack, HTTP, CLI client | the CLI client gets every chapter after client and server restarts |
+| **S7 Security** | `s7-security` | pairing (code/QR), token, limits, private IPs, firewall script | tests for wrong token, missing hello, limits |
+| **S8 Sidecar** | `s8-sidecar` | gRPC proto, a Python container with XTTS-v2 or F5-TTS | a stopped sidecar gives `sentence.error`, not a crash |
+| **S9 GPU + bench** | `s9-gpu` | `Dockerfile.gpu`, `gpu` profile, `bench`, `docs/bench.md` | RTF table for the RTX 4050 |
+| **S10 Ops** | `s10-ops` | backup and restore, JSON logs, monitoring profile, README | a fresh install following the README works |
+
+The ABook side has its own milestones, tracked in the app repo: **M11** LAN network foundation, **M12** Kotlin remote voice client, **M13** settings and pairing UI, **M14** preparation through the server with a local fallback.
+
+*Original milestone table, kept for reference:*
 
 | Milestone | What it delivers | Done when |
 | --- | --- | --- |
