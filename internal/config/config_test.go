@@ -113,3 +113,18 @@ func TestSherpaEnv(t *testing.T) {
 		t.Fatal("negative instances accepted")
 	}
 }
+
+func TestAudioDefaultsAndValidation(t *testing.T) {
+	a := Default().Audio
+	if a.Format != "aac" || a.AACBitrate != 48000 || a.PeakDB != -1 || a.MaxGainDB != 0 {
+		t.Fatalf("%+v", a)
+	}
+	t.Setenv("ABV_AUDIO_FORMAT", "pcm16")
+	if cfg, err := Load(""); err != nil || cfg.Audio.Format != "pcm16" {
+		t.Fatalf("%+v %v", cfg.Audio, err)
+	}
+	t.Setenv("ABV_AUDIO_FORMAT", "mp3")
+	if _, err := Load(""); err == nil {
+		t.Fatal("mp3 accepted")
+	}
+}

@@ -12,6 +12,11 @@ sherpa:                       # zero values keep each model.yaml default
   instances: 0                # per model (ABV_SHERPA_INSTANCES)
   numThreads: 0               # per instance (ABV_SHERPA_THREADS)
   provider: ""                # cpu | cuda (ABV_SHERPA_PROVIDER)
+audio:
+  format: aac                 # aac (AAC-LC .m4a, stored as-is by the phone) | pcm16 (ABV_AUDIO_FORMAT)
+  aacBitrate: 48000           # the phone's AacCodec bit rate
+  peakDb: -1                  # peak ceiling, dBFS
+  maxGainDb: 0                # 0 = never boost, only tame clipping (keeps the phone's loudness)
 shutdownTimeout: 10s
 limits:
   maxSentenceChars: 400       # ABook's MAX_SENTENCE_CHARS

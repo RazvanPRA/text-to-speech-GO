@@ -25,9 +25,18 @@ type Config struct {
 	LogLevel     string        `yaml:"logLevel"`
 	Engine       string        `yaml:"engine"`
 	Sherpa       Sherpa        `yaml:"sherpa"`
+	Audio        Audio         `yaml:"audio"`
 	Limits       Limits        `yaml:"limits"`
 	Maintenance  Maintenance   `yaml:"maintenance"`
 	Shutdown     time.Duration `yaml:"shutdownTimeout"`
+}
+
+// Audio configures what is stored and sent for each sentence.
+type Audio struct {
+	Format     string  `yaml:"format"`     // aac | pcm16 (preferred; the phone may only accept pcm16)
+	AACBitrate int     `yaml:"aacBitrate"` // bit/s, like the phone's AacCodec (48000)
+	PeakDB     float64 `yaml:"peakDb"`     // peak ceiling in dBFS
+	MaxGainDB  float64 `yaml:"maxGainDb"`  // boost limit; 0 only attenuates clipping audio
 }
 
 // Sherpa configures the sherpa engine. Zero values keep each manifest's defaults.
@@ -76,6 +85,7 @@ func Default() Config {
 			JobRetention: 30 * 24 * time.Hour,
 			AudioCapGB:   20,
 		},
+		Audio:    Audio{Format: "aac", AACBitrate: 48000, PeakDB: -1, MaxGainDB: 0},
 		Shutdown: 10 * time.Second,
 	}
 }
@@ -114,6 +124,7 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 		"ABV_AUDIO_DIR":       &cfg.AudioDir,
 		"ABV_LOG_LEVEL":       &cfg.LogLevel,
 		"ABV_ENGINE":          &cfg.Engine,
+		"ABV_AUDIO_FORMAT":    &cfg.Audio.Format,
 		"ABV_SHERPA_PROVIDER": &cfg.Sherpa.Provider,
 	}
 	for k, p := range str {
@@ -181,6 +192,12 @@ func (c Config) Validate() error {
 	}
 	if c.Sherpa.Instances < 0 || c.Sherpa.NumThreads < 0 {
 		return errors.New("sherpa: instances and numThreads must be >= 0")
+	}
+	if c.Audio.Format != "aac" && c.Audio.Format != "pcm16" {
+		return fmt.Errorf("audio.format %q: aac or pcm16", c.Audio.Format)
+	}
+	if c.Audio.AACBitrate < 16000 || c.Audio.AACBitrate > 320000 || c.Audio.PeakDB > 0 || c.Audio.MaxGainDB < 0 || c.Audio.MaxGainDB > 30 {
+		return errors.New("audio: aacBitrate 16000..320000, peakDb <= 0, maxGainDb 0..30")
 	}
 	if c.Shutdown <= 0 {
 		return errors.New("shutdownTimeout must be positive")

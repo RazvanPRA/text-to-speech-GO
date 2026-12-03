@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/RazvanPRA/text-to-speech-GO/internal/audio"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/config"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/db"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine"
@@ -37,6 +38,9 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 		return err
 	}
 	defer func() { _ = deps.engines.Close() }()
+	if err := (audio.Encoder{}).Check(audio.Format(cfg.Audio.Format)); err != nil {
+		return fmt.Errorf("audio.format %s: %w", cfg.Audio.Format, err)
+	}
 	for _, id := range deps.skipped {
 		log.Warn("model not installed, skipped", "model", id)
 	}
