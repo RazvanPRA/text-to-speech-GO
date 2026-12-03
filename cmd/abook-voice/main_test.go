@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RazvanPRA/text-to-speech-GO/internal/audio"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/config"
 )
 
@@ -118,5 +119,15 @@ func TestSayFlagErrorsDoNotEchoText(t *testing.T) {
 	}
 	if strings.Contains(errb.String()+out.String(), "Ce faci") {
 		t.Fatalf("text echoed: %s", errb.String())
+	}
+}
+
+func TestCheckEncoder(t *testing.T) {
+	ctx := context.Background()
+	if err := checkEncoder(ctx, audio.Encoder{}, audio.FormatPCM16); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEncoder(ctx, audio.Encoder{FFmpeg: "/bin/false", TempDir: t.TempDir()}, audio.FormatAAC); err == nil {
+		t.Fatal("broken ffmpeg passed")
 	}
 }

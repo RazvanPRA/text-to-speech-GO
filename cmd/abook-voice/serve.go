@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/RazvanPRA/text-to-speech-GO/internal/db"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine/fake"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/keylock"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/logging"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/purge"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/server"
@@ -38,9 +40,15 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 		return err
 	}
 	defer func() { _ = deps.engines.Close() }()
-	if err := (audio.Encoder{}).Check(audio.Format(cfg.Audio.Format)); err != nil {
+	// Encode a short test tone, so a missing or broken ffmpeg fails now, not
+	// on every sentence. Temp files go to the audio volume (purge sweeps them).
+	encoder := audio.Encoder{AACBitrate: cfg.Audio.AACBitrate, TempDir: cfg.AudioDir}
+	if err := checkEncoder(ctx, encoder, audio.Format(cfg.Audio.Format)); err != nil {
 		return fmt.Errorf("audio.format %s: %w", cfg.Audio.Format, err)
 	}
+	// One lock set for every writer of audio files: the purger now, the
+	// audiostore.Store of the S5 workers next.
+	cacheLocks := keylock.New()
 	for _, id := range deps.skipped {
 		log.Warn("model not installed, skipped", "model", id)
 	}
@@ -64,6 +72,7 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 			JobRetention:  cfg.Maintenance.JobRetention,
 			Interval:      cfg.Maintenance.Interval,
 			Log:           log,
+			Locks:         cacheLocks,
 		}
 		// Stop and wait for the purger before the deferred pool.Close runs.
 		pctx, stopPurge := context.WithCancel(ctx)
@@ -159,5 +168,17 @@ func runHealthcheck(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("health: %s", res.Status)
 	}
 	_, err = fmt.Fprintln(out, "ok")
+	return err
+}
+
+// checkEncoder encodes 100 ms of a quiet tone in f.
+func checkEncoder(ctx context.Context, e audio.Encoder, f audio.Format) error {
+	tone := make([]float32, 2400)
+	for i := range tone {
+		tone[i] = float32(0.1 * math.Sin(2*math.Pi*440*float64(i)/24000))
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	_, err := e.Encode(ctx, tone, 24000, f)
 	return err
 }

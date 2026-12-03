@@ -9,8 +9,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/RazvanPRA/text-to-speech-GO/internal/keylock"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store"
 )
 
@@ -29,6 +31,7 @@ type Purger struct {
 	Interval      time.Duration
 	Log           *slog.Logger
 	Now           func() time.Time
+	Locks         *keylock.Locks // shared with audiostore.Store (nil: no other writer)
 }
 
 // Report says what one run did.
@@ -39,6 +42,7 @@ type Report struct {
 	FilesRemoved int
 	BytesFreed   int64
 	Orphans      []string // rows deleted but files that could not be removed (for manual clean-up)
+	TempRemoved  int      // stale .tmp-* files and folders left by a crash
 }
 
 // RunOnce performs one clean-up pass. It keeps going after a failed step and
@@ -62,16 +66,19 @@ func (p *Purger) RunOnce(ctx context.Context) (Report, error) {
 	if p.MaxCacheBytes > 0 {
 		errs = append(errs, p.evict(ctx, &r))
 	}
+	if p.AudioDir != "" {
+		n, err := sweepTemp(p.AudioDir, now().Add(-staleTemp))
+		r.TempRemoved = n
+		errs = append(errs, err)
+	}
 	return r, errors.Join(errs...)
 }
 
 // evict is two-phase: the row goes first, only if the entry was not used again
 // and is not pinned by an undelivered chapter (checked atomically in the
-// store), then the file. A file that cannot be removed is reported as an
-// orphan, never silently forgotten.
-//
-// TODO(S5): cache writes and this eviction must share an advisory lock, so a
-// file re-created between the two phases is never removed.
+// store), then the file. Both happen under the key's lock, which
+// audiostore.Put also takes, so a file re-written in between is never removed.
+// A file that cannot be removed is reported as an orphan.
 func (p *Purger) evict(ctx context.Context, r *Report) error {
 	cands, err := p.Store.EvictionCandidates(ctx, p.MaxCacheBytes)
 	if err != nil {
@@ -82,14 +89,17 @@ func (p *Purger) evict(ctx context.Context, r *Report) error {
 		if ctx.Err() != nil {
 			return errors.Join(append(errs, ctx.Err())...)
 		}
+		unlock := p.Locks.Lock(e.Key)
 		ok, err := p.Store.DeleteCacheEntry(ctx, e.Key, e.LastUsedAt)
 		if err != nil || !ok {
+			unlock()
 			errs = append(errs, err)
 			continue
 		}
 		r.Evicted++
 		r.BytesFreed += e.Bytes
 		removed, err := p.removeFile(e.Path)
+		unlock()
 		if err != nil {
 			r.Orphans = append(r.Orphans, e.Path)
 			errs = append(errs, err)
@@ -131,7 +141,7 @@ func (p *Purger) Run(ctx context.Context) {
 		r, err := p.RunOnce(ctx)
 		if p.Log != nil {
 			attrs := []any{"textPurged", r.TextPurged, "jobsDeleted", r.JobsDeleted,
-				"evicted", r.Evicted, "filesRemoved", r.FilesRemoved, "bytesFreed", r.BytesFreed, "orphans", r.Orphans}
+				"evicted", r.Evicted, "filesRemoved", r.FilesRemoved, "bytesFreed", r.BytesFreed, "orphans", r.Orphans, "tempRemoved", r.TempRemoved}
 			if err != nil {
 				p.Log.Error("purge", append(attrs, "err", err)...)
 			} else {
@@ -144,4 +154,54 @@ func (p *Purger) Run(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+// staleTemp is how old a temporary file must be before the sweep removes it;
+// a live write or encode never takes that long.
+const staleTemp = time.Hour
+
+// sweepTemp removes ".tmp-*" files and folders (audiostore writes and AAC
+// encodes interrupted by a crash) older than before. They are not in
+// audio_cache, so the size cap cannot see them.
+func sweepTemp(dir string, before time.Time) (int, error) {
+	root, err := os.OpenRoot(dir) // deletions cannot follow a symlink out of dir
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = root.Close() }()
+	n := 0
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if p == dir || !strings.HasPrefix(d.Name(), ".tmp-") {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.ModTime().After(before) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		if err := root.RemoveAll(rel); err != nil {
+			return err
+		}
+		n++
+		if d.IsDir() {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	return n, err
 }

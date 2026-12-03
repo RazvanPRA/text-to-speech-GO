@@ -53,6 +53,8 @@ type Encoded struct {
 type Encoder struct {
 	FFmpeg     string // path to ffmpeg; "" looks it up in PATH
 	AACBitrate int    // bit/s; 0 = 48000 (the phone's BIT_RATE)
+	TempDir    string // where ffmpeg writes; "" = the OS temp dir. The server uses the
+	// audio volume, where purge sweeps .tmp-* left by a crash.
 }
 
 // ErrNoFFmpeg means AAC is unavailable on this machine.
@@ -84,6 +86,9 @@ func (e Encoder) Encode(ctx context.Context, samples []float32, rate int, f Form
 	if len(samples) == 0 || rate < minRate || rate > maxRate {
 		return Encoded{}, errors.New("encode: empty audio or bad sample rate")
 	}
+	if n := NonFinite(samples); n > 0 {
+		return Encoded{}, fmt.Errorf("encode: %d NaN or infinite samples (broken model output)", n)
+	}
 	out := Encoded{Format: f, SampleRate: rate, DurationMs: len(samples) * 1000 / rate}
 	switch f {
 	case FormatPCM16:
@@ -107,7 +112,7 @@ func (e Encoder) aac(ctx context.Context, samples []float32, rate int) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp("", "abv-aac-")
+	dir, err := os.MkdirTemp(e.TempDir, ".tmp-aac-")
 	if err != nil {
 		return nil, err
 	}

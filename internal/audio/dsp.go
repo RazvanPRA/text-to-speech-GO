@@ -14,13 +14,26 @@ func PCM16Bytes(samples []float32) []byte {
 	return out
 }
 
-// Peak is the largest absolute sample value.
+// Peak is the largest absolute finite sample value.
 func Peak(s []float32) float64 {
 	var p float64
 	for _, v := range s {
-		p = math.Max(p, math.Abs(float64(v)))
+		if a := math.Abs(float64(v)); a > p && !math.IsInf(a, 0) {
+			p = a
+		}
 	}
 	return p
+}
+
+// NonFinite counts NaN and infinite samples (a broken model output).
+func NonFinite(s []float32) int {
+	n := 0
+	for _, v := range s {
+		if f := float64(v); math.IsNaN(f) || math.IsInf(f, 0) {
+			n++
+		}
+	}
+	return n
 }
 
 // Normalize scales s in place so its peak reaches targetDB (dBFS, e.g. -1),
@@ -49,8 +62,9 @@ const resampleZeros = 16
 
 // Resample converts s from one sample rate to another with a
 // Blackman-windowed sinc filter (band-limited to the lower Nyquist rate).
+// Rates outside 8 kHz..384 kHz return an unchanged copy.
 func Resample(s []float32, from, to int) []float32 {
-	if from == to || len(s) == 0 || from <= 0 || to <= 0 {
+	if from == to || len(s) == 0 || from < minRate || from > maxRate || to < minRate || to > maxRate {
 		return append([]float32(nil), s...)
 	}
 	ratio := float64(to) / float64(from)

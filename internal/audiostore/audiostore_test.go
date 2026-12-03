@@ -2,6 +2,8 @@ package audiostore
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"os/exec"
@@ -14,7 +16,9 @@ import (
 	"github.com/RazvanPRA/text-to-speech-GO/internal/db/dbtest"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine/sherpa"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/keylock"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/models"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/purge"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store/memstore"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store/pgstore"
 )
@@ -210,5 +214,123 @@ func TestWithPostgresAndRealModel(t *testing.T) {
 	total, err := pg.CacheTotalBytes(ctx)
 	if err != nil || total == 0 {
 		t.Fatalf("index total %d %v", total, err)
+	}
+}
+
+func TestProfileChangesTheKey(t *testing.T) {
+	a, b := newStore(t), newStore(t)
+	b.Encoder.AACBitrate = 64000
+	if a.Key(base) == b.Key(base) {
+		t.Fatal("bitrate change reuses old audio")
+	}
+	b.Encoder.AACBitrate, b.PeakDB = 0, -3
+	if a.Key(base) == b.Key(base) {
+		t.Fatal("peak change reuses old audio")
+	}
+	in := base
+	in.Format = audio.FormatPCM16
+	b.PeakDB = -1
+	if a.Key(in) != b.Key(in) {
+		t.Fatal("bitrate must not matter for pcm16")
+	}
+}
+
+func TestKeyInputNeverPrintsText(t *testing.T) {
+	in := base
+	in.Text = "A secret sentence from a book."
+	var buf strings.Builder
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("x", "key", in)
+	for _, s := range []string{fmt.Sprint(in), fmt.Sprintf("%+v", in), buf.String()} {
+		if strings.Contains(s, "secret") {
+			t.Fatalf("text printed: %s", s)
+		}
+	}
+}
+
+func TestRowPointingElsewhereIsAMiss(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	k1 := Key(KeyInput{Text: "one", Format: audio.FormatPCM16})
+	k2 := Key(KeyInput{Text: "two", Format: audio.FormatPCM16})
+	if _, err := s.Put(ctx, k1, tone(24000, 2400, 0.5), audio.FormatPCM16); err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.Index.GetCache(ctx, k1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Key = k2 // k2's row points at k1's file
+	if err := s.Index.PutCache(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.Get(ctx, k2); ok || err != nil {
+		t.Fatalf("served another key's file: %v %v", ok, err)
+	}
+}
+
+func TestPutRefusesNonFiniteAudio(t *testing.T) {
+	s := newStore(t)
+	a := tone(24000, 2400, 0.5)
+	a.Samples[5] = float32(math.Inf(1))
+	if _, err := s.Put(context.Background(), Key(base), a, audio.FormatPCM16); err == nil {
+		t.Fatal("infinite sample cached")
+	}
+}
+
+// betweenPhases runs hook right after the purger deletes a row, before it
+// removes the file: the exact window the key lock must protect.
+type betweenPhases struct {
+	*memstore.Store
+	hook func()
+}
+
+func (b betweenPhases) DeleteCacheEntry(ctx context.Context, key [32]byte, at time.Time) (bool, error) {
+	ok, err := b.Store.DeleteCacheEntry(ctx, key, at)
+	if ok && b.hook != nil {
+		b.hook()
+	}
+	return ok, err
+}
+
+// TestPutDuringEvictionKeepsItsFile: a Put that lands between the purger's
+// two phases must end with both its row and its file.
+func TestPutDuringEvictionKeepsItsFile(t *testing.T) {
+	for _, locked := range []bool{true, false} {
+		var locks *keylock.Locks
+		if locked {
+			locks = keylock.New()
+		}
+		idx := memstore.New(time.Now)
+		s := &Store{Dir: t.TempDir(), Index: idx, PeakDB: -1, Locks: locks}
+		ctx := context.Background()
+		key := Key(base)
+		a := tone(24000, 240, 0.5)
+		if _, err := s.Put(ctx, key, a, audio.FormatPCM16); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		hook := func() {
+			go func() {
+				defer close(done)
+				if _, err := s.Put(ctx, key, a, audio.FormatPCM16); err != nil {
+					t.Error(err)
+				}
+			}()
+			time.Sleep(50 * time.Millisecond) // without the lock, Put finishes here
+		}
+		p := &purge.Purger{Store: betweenPhases{idx, hook}, AudioDir: s.Dir, MaxCacheBytes: 1, Locks: locks}
+		if _, err := p.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		_, ok, err := s.Get(ctx, key)
+		if locked && (!ok || err != nil) {
+			t.Fatalf("with the lock: row without its file (%v)", err)
+		}
+		if !locked && ok {
+			t.Log("without the lock the race did not show this time")
+		} else if !locked {
+			t.Log("without the lock: row orphaned, as expected (the lock is what prevents it)")
+		}
 	}
 }

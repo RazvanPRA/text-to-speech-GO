@@ -110,3 +110,47 @@ func TestRunStopsOnCancel(t *testing.T) {
 		t.Fatal("Run did not stop")
 	}
 }
+
+func TestSweepsStaleTempFilesOnly(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-2 * time.Hour)
+	mk := func(rel string, dirEntry bool, mod time.Time) string {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if dirEntry {
+			if err := os.MkdirAll(filepath.Join(p, "x"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	staleFile := mk("ab/.tmp-123", false, old)
+	staleDir := mk(".tmp-aac-9", true, old)
+	fresh := mk("ab/.tmp-456", false, time.Now())
+	real := mk("ab/abcd.m4a", false, old)
+	p := &Purger{Store: memstore.New(time.Now), AudioDir: dir}
+	r, err := p.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.TempRemoved != 2 {
+		t.Fatalf("removed %d", r.TempRemoved)
+	}
+	for _, gone := range []string{staleFile, staleDir} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Errorf("%s kept", gone)
+		}
+	}
+	for _, kept := range []string{fresh, real} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s removed", kept)
+		}
+	}
+}

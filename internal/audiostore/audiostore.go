@@ -2,24 +2,28 @@
 // content-addressed file in the audio volume, indexed in audio_cache.
 //
 // Files: <Dir>/<first 2 hex of key>/<key hex>.m4a (aac) or .pcm (pcm16).
-// The index row is written after the file, and eviction (internal/purge)
-// deletes the file before the row, so a row may briefly point at a missing
-// file: Get treats that as a miss and the next Put rewrites it.
+// Put writes the file, then the index row; eviction (internal/purge) deletes
+// the row, then the file. Both hold the key's keylock, so eviction never
+// removes a file Put just re-wrote. A row whose file is missing or the wrong
+// size (a crash, manual deletion) is a miss for Get and is healed by Put.
 package audiostore
 
 import (
 	"context"
+	"crypto/sha1" //nolint:gosec // see KeyInput.String
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 
 	"github.com/RazvanPRA/text-to-speech-GO/internal/audio"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/keylock"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store"
 )
 
@@ -29,6 +33,7 @@ type KeyInput struct {
 	ModelRev string // the model's archive sha256 (a new model = new audio)
 	Voice    string
 	Format   audio.Format
+	Profile  string // encoding settings (Store.Profile): changing them must not reuse old audio
 	Text     string
 }
 
@@ -36,7 +41,7 @@ type KeyInput struct {
 // concatenation; the text only ever leaves as this hash.
 func Key(k KeyInput) [32]byte {
 	h := sha256.New()
-	for _, f := range []string{"abook-voice/audio/v1", k.Model, k.ModelRev, k.Voice, string(k.Format), k.Text} {
+	for _, f := range []string{"abook-voice/audio/v1", k.Model, k.ModelRev, k.Voice, string(k.Format), k.Profile, k.Text} {
 		var n [8]byte
 		binary.BigEndian.PutUint64(n[:], uint64(len(f)))
 		_, _ = h.Write(n[:])
@@ -46,6 +51,15 @@ func Key(k KeyInput) [32]byte {
 	copy(out[:], h.Sum(nil))
 	return out
 }
+
+// String never shows the text, only its sha1 and length.
+func (k KeyInput) String() string {
+	sum := sha1.Sum([]byte(k.Text)) //nolint:gosec // an identifier, like the phone's cache key
+	return fmt.Sprintf("%s/%s/%s/%s text=sha1:%x/len:%d", k.Model, k.Voice, k.Format, k.Profile, sum, len(k.Text))
+}
+
+// LogValue keeps slog from printing the text.
+func (k KeyInput) LogValue() slog.Value { return slog.StringValue(k.String()) }
 
 // RelPath is the file of key, relative to the audio directory.
 func RelPath(key [32]byte, f audio.Format) string {
@@ -64,6 +78,27 @@ type Store struct {
 	Encoder   audio.Encoder
 	PeakDB    float64 // see config.Audio
 	MaxGainDB float64
+	Locks     *keylock.Locks // shared with the purger
+}
+
+// Profile names the encoding settings that shape the stored bytes of f.
+// Bump "v1" whenever the encoding pipeline changes.
+func (s *Store) Profile(f audio.Format) string {
+	p := fmt.Sprintf("v1/peak%g/gain%g", s.PeakDB, s.MaxGainDB)
+	if f == audio.FormatAAC {
+		br := s.Encoder.AACBitrate
+		if br <= 0 {
+			br = 48000
+		}
+		p += fmt.Sprintf("/aac-lc%d", br)
+	}
+	return p
+}
+
+// Key fills in this store's profile and hashes k.
+func (s *Store) Key(k KeyInput) [32]byte {
+	k.Profile = s.Profile(k.Format)
+	return Key(k)
 }
 
 // Get returns the stored audio of key, marking it used. ok is false on a
@@ -75,6 +110,12 @@ func (s *Store) Get(ctx context.Context, key [32]byte) (audio.Encoded, bool, err
 	}
 	if err != nil {
 		return audio.Encoded{}, false, err
+	}
+	// The path must be the one the key implies: a damaged row cannot point
+	// this key at another sentence's file. Such a row is a miss; Put rewrites it.
+	f, ferr := audio.ParseFormat(e.Format)
+	if ferr != nil || e.Path != RelPath(key, f) {
+		return audio.Encoded{}, false, nil
 	}
 	p, err := s.abs(e.Path)
 	if err != nil {
@@ -103,6 +144,8 @@ func (s *Store) Put(ctx context.Context, key [32]byte, a engine.Audio, f audio.F
 		return audio.Encoded{}, err
 	}
 	rel := RelPath(key, f)
+	unlock := s.Locks.Lock(key)
+	defer unlock()
 	if err := s.write(rel, enc.Data); err != nil {
 		return audio.Encoded{}, err
 	}

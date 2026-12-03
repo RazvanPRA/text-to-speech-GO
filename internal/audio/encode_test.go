@@ -119,3 +119,11 @@ func TestEncodeAACHonoursContext(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestEncodeRefusesNonFinite(t *testing.T) {
+	s := sine(440, 24000, 2400, 0.5)
+	s[10] = float32(math.NaN())
+	if _, err := (Encoder{}).Encode(context.Background(), s, 24000, FormatPCM16); err == nil {
+		t.Fatal("NaN audio encoded")
+	}
+}

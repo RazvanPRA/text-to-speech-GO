@@ -35,8 +35,9 @@ WHERE (SELECT coalesce(sum(bytes), 0) FROM pinned) + r.running > sqlc.arg(max_by
 ORDER BY r.last_used_at, r.key;
 
 -- name: DeleteCacheEntry :execrows
--- Second phase of eviction, after the file is gone. Skipped if the entry was
--- used again or became referenced in between.
+-- First phase of eviction (the purger removes the file next, under the same
+-- key lock as audiostore.Put). Skipped if the entry was used again or became
+-- referenced in between.
 DELETE FROM audio_cache a
 WHERE a.key = sqlc.arg(key) AND a.last_used_at = sqlc.arg(last_used_at)
   AND NOT EXISTS (

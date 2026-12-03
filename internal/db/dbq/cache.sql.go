@@ -36,8 +36,9 @@ type DeleteCacheEntryParams struct {
 	LastUsedAt time.Time
 }
 
-// Second phase of eviction, after the file is gone. Skipped if the entry was
-// used again or became referenced in between.
+// First phase of eviction (the purger removes the file next, under the same
+// key lock as audiostore.Put). Skipped if the entry was used again or became
+// referenced in between.
 func (q *Queries) DeleteCacheEntry(ctx context.Context, arg DeleteCacheEntryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteCacheEntry, arg.Key, arg.LastUsedAt)
 	if err != nil {

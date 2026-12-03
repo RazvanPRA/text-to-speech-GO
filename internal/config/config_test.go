@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -126,5 +127,20 @@ func TestAudioDefaultsAndValidation(t *testing.T) {
 	t.Setenv("ABV_AUDIO_FORMAT", "mp3")
 	if _, err := Load(""); err == nil {
 		t.Fatal("mp3 accepted")
+	}
+}
+
+func TestAudioRejectsNonFiniteLevels(t *testing.T) {
+	for _, bad := range []float64{math.NaN(), math.Inf(-1), -40, 1} {
+		c := Default()
+		c.Audio.PeakDB = bad
+		if c.Validate() == nil {
+			t.Errorf("peakDb %v accepted", bad)
+		}
+	}
+	c := Default()
+	c.Audio.MaxGainDB = math.NaN()
+	if c.Validate() == nil {
+		t.Error("maxGainDb NaN accepted")
 	}
 }

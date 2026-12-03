@@ -82,3 +82,13 @@ func TestNormalize(t *testing.T) {
 		t.Fatal("silence boosted")
 	}
 }
+
+func TestNonFiniteAndBounds(t *testing.T) {
+	s := []float32{0.5, float32(math.NaN()), float32(math.Inf(1)), -0.25}
+	if NonFinite(s) != 2 || Peak(s) != 0.5 {
+		t.Fatalf("nonfinite %d peak %v", NonFinite(s), Peak(s))
+	}
+	if got := Resample([]float32{1, 2, 3}, 1, 1_000_000_000); len(got) != 3 {
+		t.Fatalf("absurd rate resampled to %d samples", len(got))
+	}
+}

@@ -196,8 +196,8 @@ func (c Config) Validate() error {
 	if c.Audio.Format != "aac" && c.Audio.Format != "pcm16" {
 		return fmt.Errorf("audio.format %q: aac or pcm16", c.Audio.Format)
 	}
-	if c.Audio.AACBitrate < 16000 || c.Audio.AACBitrate > 320000 || c.Audio.PeakDB > 0 || c.Audio.MaxGainDB < 0 || c.Audio.MaxGainDB > 30 {
-		return errors.New("audio: aacBitrate 16000..320000, peakDb <= 0, maxGainDb 0..30")
+	if c.Audio.AACBitrate < 16000 || c.Audio.AACBitrate > 320000 || !(c.Audio.PeakDB >= -30 && c.Audio.PeakDB <= 0) || !(c.Audio.MaxGainDB >= 0 && c.Audio.MaxGainDB <= 30) {
+		return errors.New("audio: aacBitrate 16000..320000, peakDb -30..0, maxGainDb 0..30") // the !(...) form also rejects NaN
 	}
 	if c.Shutdown <= 0 {
 		return errors.New("shutdownTimeout must be positive")
