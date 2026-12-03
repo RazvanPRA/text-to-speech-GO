@@ -27,7 +27,7 @@ func runSay(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("say", flag.ContinueOnError)
 	model := fs.String("m", "kokoro", "model id or app name (kokoro, piper)")
 	voice := fs.String("v", "", "voice key (default: the model's first voice)")
-	output := fs.String("o", "", "output WAV (default <model>-<voice>.wav)")
+	output := fs.String("o", "", "output .wav, or .m4a for AAC like the phone (default <model>-<voice>.wav)")
 	textFile := fs.String("f", "", "read the text from this file ('-' = stdin)")
 	threads := fs.Int("threads", 0, "threads (0 = the model default)")
 	repeat := fs.Int("repeat", 1, "synthesize N times and report the last run (warm timing)")
@@ -98,11 +98,23 @@ func runSay(ctx context.Context, args []string, out io.Writer) error {
 		*output = fmt.Sprintf("%s-%s.wav", m.AppModel, *voice)
 	}
 	sum := store.TextSHA1(text)
-	var buf bytes.Buffer
-	if err := audio.WriteWAV(&buf, a.Samples, a.SampleRate); err != nil {
-		return err
+	var data []byte
+	if strings.EqualFold(filepath.Ext(*output), ".m4a") { // exactly what the phone receives
+		samples := append([]float32(nil), a.Samples...)
+		audio.Normalize(samples, cfg.Audio.PeakDB, cfg.Audio.MaxGainDB)
+		enc, err := audio.Encoder{AACBitrate: cfg.Audio.AACBitrate}.Encode(ctx, samples, a.SampleRate, audio.FormatAAC)
+		if err != nil {
+			return err
+		}
+		data = enc.Data
+	} else {
+		var buf bytes.Buffer
+		if err := audio.WriteWAV(&buf, a.Samples, a.SampleRate); err != nil {
+			return err
+		}
+		data = buf.Bytes()
 	}
-	if err := os.WriteFile(filepath.Clean(*output), buf.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Clean(*output), data, 0o600); err != nil {
 		return err
 	}
 	rtf := synth.Seconds() / max(float64(a.DurationMs())/1000, 1e-9)
