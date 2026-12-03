@@ -7,3 +7,4 @@ models/**/tokens.txt
 models/**/espeak-ng-data/
 *.wav
 /out/
+internal/engine/sherpa/testdata/parity/
