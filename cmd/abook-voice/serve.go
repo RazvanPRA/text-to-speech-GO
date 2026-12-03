@@ -36,6 +36,13 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = deps.engines.Close() }()
+	wctx, cancelWarm := context.WithTimeout(ctx, 2*time.Minute)
+	err = deps.engines.Warm(wctx)
+	cancelWarm()
+	if err != nil {
+		return fmt.Errorf("load models: %w", err)
+	}
 	pool, err := openDatabase(ctx, cfg, log)
 	if err != nil {
 		return err
@@ -86,15 +93,19 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 }
 
 type deps struct {
-	model  engine.Model
-	checks []server.Health
+	engines *engine.Registry
+	checks  []server.Health
 }
 
 func buildDeps(cfg config.Config) (deps, error) {
 	switch cfg.Engine {
 	case string(engine.KindFake):
-		m := fake.New(fake.Options{})
-		return deps{model: m, checks: []server.Health{engine.HealthCheck{Model: m, Voice: "fake-a"}}}, nil
+		reg := engine.NewRegistry()
+		err := reg.Register(engine.Spec{
+			ID: "fake", Kind: engine.KindFake, Voices: fake.New(fake.Options{}).Voices(), Instances: 1,
+			New: func() (engine.Model, error) { return fake.New(fake.Options{}), nil },
+		})
+		return deps{engines: reg, checks: []server.Health{reg}}, err
 	default:
 		return deps{}, fmt.Errorf("engine %q is not available yet (sherpa arrives in S3)", cfg.Engine)
 	}

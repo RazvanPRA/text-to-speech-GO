@@ -56,7 +56,7 @@ func TestDefaultHealthURL(t *testing.T) {
 func TestBuildDepsEngines(t *testing.T) {
 	cfg := config.Default()
 	d, err := buildDeps(cfg)
-	if err != nil || d.model == nil || len(d.checks) != 1 {
+	if err != nil || d.engines == nil || len(d.checks) != 1 {
 		t.Fatalf("fake: %+v %v", d, err)
 	}
 	if err := d.checks[0].Check(context.Background()); err != nil {
