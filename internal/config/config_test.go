@@ -93,3 +93,23 @@ func TestMaintenanceDefaultsAndEnv(t *testing.T) {
 		t.Fatal("negative cap accepted")
 	}
 }
+
+func TestSherpaEnv(t *testing.T) {
+	t.Setenv("ABV_SHERPA_MODELS", " kokoro-v1_0-int8 , ,piper-lessac-medium")
+	t.Setenv("ABV_SHERPA_INSTANCES", "3")
+	t.Setenv("ABV_SHERPA_THREADS", "2")
+	t.Setenv("ABV_SHERPA_PROVIDER", "cuda")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.Sherpa
+	if len(s.Models) != 2 || s.Models[0] != "kokoro-v1_0-int8" || s.Models[1] != "piper-lessac-medium" ||
+		s.Instances != 3 || s.NumThreads != 2 || s.Provider != "cuda" {
+		t.Fatalf("got %+v", s)
+	}
+	t.Setenv("ABV_SHERPA_INSTANCES", "-1")
+	if _, err := Load(""); err == nil {
+		t.Fatal("negative instances accepted")
+	}
+}

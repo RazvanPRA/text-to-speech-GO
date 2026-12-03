@@ -6,7 +6,12 @@ modelsDir: /data/models       # model files (the models volume)
 manifestsDir: /app/models     # model.yaml manifests shipped in the image
 audioDir: /data/audio
 logLevel: info
-engine: fake                  # fake | sherpa (S3) | sidecar (S8)
+engine: fake                  # fake | sherpa | sidecar (S8)
+sherpa:                       # zero values keep each model.yaml default
+  models: []                  # ids to load; empty = every installed model (ABV_SHERPA_MODELS=a,b)
+  instances: 0                # per model (ABV_SHERPA_INSTANCES)
+  numThreads: 0               # per instance (ABV_SHERPA_THREADS)
+  provider: ""                # cpu | cuda (ABV_SHERPA_PROVIDER)
 shutdownTimeout: 10s
 limits:
   maxSentenceChars: 400       # ABook's MAX_SENTENCE_CHARS

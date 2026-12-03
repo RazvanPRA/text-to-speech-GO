@@ -299,3 +299,18 @@ func TestSelect(t *testing.T) {
 		t.Fatal("unknown id accepted")
 	}
 }
+
+func TestFind(t *testing.T) {
+	all := []Manifest{{ID: "kokoro-v1_0-int8", AppModel: "kokoro"}, {ID: "piper-lessac-medium", AppModel: "piper"}}
+	for name, want := range map[string]string{"kokoro": "kokoro-v1_0-int8", "piper-lessac-medium": "piper-lessac-medium"} {
+		if m, err := Find(all, name); err != nil || m.ID != want {
+			t.Errorf("%s: %v %v", name, m.ID, err)
+		}
+	}
+	if _, err := Find(all, "xtts"); err == nil {
+		t.Error("unknown accepted")
+	}
+	if _, err := Find(append(all, Manifest{ID: "k2", AppModel: "kokoro"}), "kokoro"); err == nil {
+		t.Error("ambiguous accepted")
+	}
+}

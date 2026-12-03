@@ -212,3 +212,24 @@ func Select(all []Manifest, ids []string) ([]Manifest, error) {
 	}
 	return out, nil
 }
+
+// Find returns the manifest whose id or appModel ("kokoro", "piper") is name.
+func Find(all []Manifest, name string) (Manifest, error) {
+	var hits []Manifest
+	for _, m := range all {
+		if m.ID == name {
+			return m, nil
+		}
+		if m.AppModel != "" && m.AppModel == name {
+			hits = append(hits, m)
+		}
+	}
+	switch len(hits) {
+	case 1:
+		return hits[0], nil
+	case 0:
+		return Manifest{}, fmt.Errorf("unknown model %q", name)
+	default:
+		return Manifest{}, fmt.Errorf("model %q is ambiguous: use its id", name)
+	}
+}

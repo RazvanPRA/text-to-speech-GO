@@ -37,6 +37,9 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 		return err
 	}
 	defer func() { _ = deps.engines.Close() }()
+	for _, id := range deps.skipped {
+		log.Warn("model not installed, skipped", "model", id)
+	}
 	wctx, cancelWarm := context.WithTimeout(ctx, 2*time.Minute)
 	err = deps.engines.Warm(wctx)
 	cancelWarm()
@@ -95,6 +98,7 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 type deps struct {
 	engines *engine.Registry
 	checks  []server.Health
+	skipped []string // models not installed
 }
 
 func buildDeps(cfg config.Config) (deps, error) {
@@ -106,8 +110,14 @@ func buildDeps(cfg config.Config) (deps, error) {
 			New: func() (engine.Model, error) { return fake.New(fake.Options{}), nil },
 		})
 		return deps{engines: reg, checks: []server.Health{reg}}, err
+	case string(engine.KindSherpa):
+		reg, skipped, err := sherpaRegistry(cfg)
+		if err != nil {
+			return deps{}, err
+		}
+		return deps{engines: reg, checks: []server.Health{reg}, skipped: skipped}, nil
 	default:
-		return deps{}, fmt.Errorf("engine %q is not available yet (sherpa arrives in S3)", cfg.Engine)
+		return deps{}, fmt.Errorf("unknown engine %q (fake | sherpa)", cfg.Engine)
 	}
 }
 

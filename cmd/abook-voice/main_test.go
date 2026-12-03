@@ -62,9 +62,17 @@ func TestBuildDepsEngines(t *testing.T) {
 	if err := d.checks[0].Check(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	cfg.Engine = "sherpa"
+	cfg.Engine, cfg.ManifestsDir, cfg.ModelsDir = "sherpa", "../../models", t.TempDir()
+	if _, err := buildDeps(cfg); err == nil || !strings.Contains(err.Error(), "models fetch") {
+		t.Fatalf("sherpa without models: %v", err)
+	}
+	cfg.Sherpa.Models = []string{"kokoro"}
+	if _, err := buildDeps(cfg); err == nil || !strings.Contains(err.Error(), "not installed") {
+		t.Fatalf("explicit model not installed: %v", err)
+	}
+	cfg.Engine = "nope"
 	if _, err := buildDeps(cfg); err == nil {
-		t.Fatal("expected error for sherpa before S3")
+		t.Fatal("unknown engine accepted")
 	}
 }
 

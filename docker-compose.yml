@@ -69,10 +69,12 @@ services:
         condition: service_healthy
     environment:
       ABV_TEST_DATABASE_URL: postgres://test:test@postgres-test:5432/test?sslmode=disable
+      ABV_TEST_MODELS_DIR: /models   # real-model tests skip when a model is not installed
     volumes:
       - .:/src
       - gomod:/go/pkg/mod
       - gocache:/root/.cache
+      - models:/models:ro
 
 volumes:
   pgdata:

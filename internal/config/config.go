@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -23,9 +24,18 @@ type Config struct {
 	AudioDir     string        `yaml:"audioDir"`
 	LogLevel     string        `yaml:"logLevel"`
 	Engine       string        `yaml:"engine"`
+	Sherpa       Sherpa        `yaml:"sherpa"`
 	Limits       Limits        `yaml:"limits"`
 	Maintenance  Maintenance   `yaml:"maintenance"`
 	Shutdown     time.Duration `yaml:"shutdownTimeout"`
+}
+
+// Sherpa configures the sherpa engine. Zero values keep each manifest's defaults.
+type Sherpa struct {
+	Models     []string `yaml:"models"`     // manifest ids to load; empty loads every installed model
+	Instances  int      `yaml:"instances"`  // instances per model
+	NumThreads int      `yaml:"numThreads"` // threads per instance
+	Provider   string   `yaml:"provider"`   // cpu | cuda
 }
 
 // Maintenance configures the periodic clean-up (internal/purge).
@@ -96,14 +106,15 @@ type lookupFunc func(string) (string, bool)
 
 func applyEnv(cfg *Config, lookup lookupFunc) error {
 	str := map[string]*string{
-		"ABV_LISTEN":        &cfg.Listen,
-		"ABV_HOST_LAN_IP":   &cfg.HostLANIP,
-		"ABV_DATABASE_URL":  &cfg.DatabaseURL,
-		"ABV_MODELS_DIR":    &cfg.ModelsDir,
-		"ABV_MANIFESTS_DIR": &cfg.ManifestsDir,
-		"ABV_AUDIO_DIR":     &cfg.AudioDir,
-		"ABV_LOG_LEVEL":     &cfg.LogLevel,
-		"ABV_ENGINE":        &cfg.Engine,
+		"ABV_LISTEN":          &cfg.Listen,
+		"ABV_HOST_LAN_IP":     &cfg.HostLANIP,
+		"ABV_DATABASE_URL":    &cfg.DatabaseURL,
+		"ABV_MODELS_DIR":      &cfg.ModelsDir,
+		"ABV_MANIFESTS_DIR":   &cfg.ManifestsDir,
+		"ABV_AUDIO_DIR":       &cfg.AudioDir,
+		"ABV_LOG_LEVEL":       &cfg.LogLevel,
+		"ABV_ENGINE":          &cfg.Engine,
+		"ABV_SHERPA_PROVIDER": &cfg.Sherpa.Provider,
 	}
 	for k, p := range str {
 		if v, ok := lookup(k); ok && v != "" {
@@ -115,6 +126,8 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 		"ABV_MAX_JOB_SENTENCES":  &cfg.Limits.MaxJobSentences,
 		"ABV_MAX_CONNECTIONS":    &cfg.Limits.MaxConnections,
 		"ABV_CHAPTERS_IN_FLIGHT": &cfg.Limits.ChaptersInFlight,
+		"ABV_SHERPA_INSTANCES":   &cfg.Sherpa.Instances,
+		"ABV_SHERPA_THREADS":     &cfg.Sherpa.NumThreads,
 	}
 	for k, p := range ints {
 		if v, ok := lookup(k); ok && v != "" {
@@ -139,6 +152,14 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 			*p = d
 		}
 	}
+	if v, ok := lookup("ABV_SHERPA_MODELS"); ok && v != "" {
+		cfg.Sherpa.Models = nil
+		for _, id := range strings.Split(v, ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				cfg.Sherpa.Models = append(cfg.Sherpa.Models, id)
+			}
+		}
+	}
 	if v, ok := lookup("ABV_AUDIO_CAP_GB"); ok && v != "" {
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil {
@@ -157,6 +178,9 @@ func (c Config) Validate() error {
 	if c.Limits.MaxSentenceChars <= 0 || c.Limits.MaxJobSentences <= 0 ||
 		c.Limits.MaxConnections <= 0 || c.Limits.ChaptersInFlight <= 0 {
 		return errors.New("limits must be positive")
+	}
+	if c.Sherpa.Instances < 0 || c.Sherpa.NumThreads < 0 {
+		return errors.New("sherpa: instances and numThreads must be >= 0")
 	}
 	if c.Shutdown <= 0 {
 		return errors.New("shutdownTimeout must be positive")
