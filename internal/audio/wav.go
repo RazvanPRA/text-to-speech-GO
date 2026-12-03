@@ -1,5 +1,5 @@
-// Package audio converts and stores synthesized audio. S3 needs only PCM16
-// WAV; resampling, normalization and AAC arrive in S4.
+// Package audio converts synthesized audio: PCM16, WAV, resampling, peak
+// normalization, AAC (.m4a) encoding and parity comparison.
 package audio
 
 import (
