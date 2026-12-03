@@ -56,7 +56,8 @@ const (
 // Compare computes the parity metrics of a against reference b.
 func Compare(a []float32, rateA int, b []float32, rateB int) Parity {
 	p := Parity{LevelDB: math.Inf(-1)}
-	if rateA <= 0 || rateB <= 0 || len(a) == 0 || len(b) == 0 {
+	// Below minRate a 20 ms frame could be empty (and loop forever).
+	if rateA < minRate || rateB < minRate || len(a) == 0 || len(b) == 0 {
 		return Parity{EnvResidual: math.Inf(1), LevelDB: math.Inf(-1)}
 	}
 	p.DurationRatio = (float64(len(a)) / float64(rateA)) / (float64(len(b)) / float64(rateB))

@@ -68,3 +68,10 @@ func TestDifferentSignalsFail(t *testing.T) {
 		t.Fatalf("silence passed: %v", p)
 	}
 }
+
+func TestCompareRejectsTinyRates(t *testing.T) {
+	p := Compare([]float32{1, 2, 3}, 8, []float32{1, 2, 3}, 8)
+	if p.Check(strict) == nil {
+		t.Fatalf("tiny rate passed: %v", p)
+	}
+}

@@ -47,7 +47,7 @@ usage: ./dev.sh <command>
   tools                                          rebuild the toolbox image
   e2e                                            end-to-end (S6)
   models [list|fetch|verify] [id...]             manage voice models in the models volume
-  say [-m kokoro] [-v af_heart] [-o f.wav] "text"  synthesize to ./out/ (WAV)
+  say [-m kokoro] [-v af_heart] -f f.txt | -- "text"  synthesize to ./out/ (WAV; put book text in a file in ./out)
 EOF
     ;;
 esac

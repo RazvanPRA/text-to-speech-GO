@@ -73,3 +73,33 @@ func TestReadWAVRejectsGarbage(t *testing.T) {
 		t.Fatal("garbage accepted")
 	}
 }
+
+func hostileWAV(rate, dataSize uint32, payload []int16) *bytes.Buffer {
+	var b bytes.Buffer
+	w := func(v any) { _ = binary.Write(&b, binary.LittleEndian, v) }
+	w([]byte("RIFF"))
+	w(uint32(0))
+	w([]byte("WAVE"))
+	w([]byte("fmt "))
+	w(uint32(16))
+	w([]uint16{1, 1})
+	w([]uint32{rate, rate * 2})
+	w([]uint16{2, 16})
+	w([]byte("data"))
+	w(dataSize)
+	w(payload)
+	return &b
+}
+
+// The data size in the header must not drive the allocation.
+func TestReadWAVIgnoresLyingSizes(t *testing.T) {
+	for _, size := range []uint32{0xFFFFFFFE, 0xFFFFFFFF} {
+		out, rate, err := ReadWAV(hostileWAV(16000, size, []int16{100, 200}))
+		if err != nil || rate != 16000 || len(out) != 2 {
+			t.Fatalf("size %#x: len %d err %v", size, len(out), err)
+		}
+	}
+	if _, _, err := ReadWAV(hostileWAV(8, 4, []int16{1, 2})); err == nil {
+		t.Fatal("8 Hz accepted")
+	}
+}

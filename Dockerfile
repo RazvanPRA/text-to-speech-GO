@@ -33,7 +33,7 @@ WORKDIR /data
 ENV ABV_CONFIG=/app/configs/config.yaml \
     LD_LIBRARY_PATH=/opt/sherpa-onnx/lib
 EXPOSE 7878
-HEALTHCHECK --interval=15s --timeout=4s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=15s --timeout=4s --start-period=120s --retries=3 \
   CMD ["abook-voice", "healthcheck"]
 ENTRYPOINT ["abook-voice"]
 CMD ["serve"]

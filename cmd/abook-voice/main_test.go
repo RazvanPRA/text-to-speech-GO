@@ -110,3 +110,13 @@ func TestSayTextSources(t *testing.T) {
 		t.Fatal("empty text accepted")
 	}
 }
+
+func TestSayFlagErrorsDoNotEchoText(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run(context.Background(), []string{"say", "- Ce faci? intreba el."}, &out, &errb); code != 1 {
+		t.Fatalf("code %d", code)
+	}
+	if strings.Contains(errb.String()+out.String(), "Ce faci") {
+		t.Fatalf("text echoed: %s", errb.String())
+	}
+}

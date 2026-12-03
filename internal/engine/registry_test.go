@@ -161,3 +161,44 @@ func TestRegisterAndLookupErrors(t *testing.T) {
 		t.Fatalf("models %+v", got)
 	}
 }
+
+func TestReleasedLeaseIsDead(t *testing.T) {
+	var c counters
+	r := engine.NewRegistry()
+	_ = r.Register(spec("m", 1, &c, 0))
+	l, err := r.Acquire(context.Background(), "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Release()
+	if _, err := l.Synthesize(context.Background(), engine.Request{Voice: "fake-a", Text: "x"}); !errors.Is(err, engine.ErrLeaseReleased) {
+		t.Fatalf("got %v", err)
+	}
+	if l.Model() != nil {
+		t.Fatal("released lease still exposes its model")
+	}
+}
+
+func TestCloseWakesWaitersWithoutLoading(t *testing.T) {
+	var c counters
+	r := engine.NewRegistry()
+	_ = r.Register(spec("m", 1, &c, 0))
+	l, err := r.Acquire(context.Background(), "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	errc := make(chan error, 1)
+	go func() {
+		_, err := r.Acquire(context.Background(), "m")
+		errc <- err
+	}()
+	time.Sleep(20 * time.Millisecond) // let the waiter block on the slot
+	_ = r.Close()
+	if err := <-errc; !errors.Is(err, engine.ErrRegistryClosed) {
+		t.Fatalf("waiter got %v", err)
+	}
+	l.Release()
+	if c.loads.Load() != 1 {
+		t.Fatalf("loaded %d instances during shutdown", c.loads.Load())
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"sync/atomic"
 )
 
 // Factory loads one instance of a model. Loading can be slow (Kokoro reads
@@ -33,6 +34,7 @@ type ModelInfo struct {
 var (
 	ErrUnknownModel   = errors.New("unknown model")
 	ErrRegistryClosed = errors.New("engine registry closed")
+	ErrLeaseReleased  = errors.New("lease already released")
 )
 
 // Registry owns every model's instance pool. A Model is used by one goroutine
@@ -42,6 +44,7 @@ type Registry struct {
 	mu     sync.Mutex
 	pools  map[string]*pool
 	closed bool
+	done   chan struct{} // closed by Close: wakes waiting Acquire calls
 }
 
 type pool struct {
@@ -53,7 +56,7 @@ type pool struct {
 }
 
 // NewRegistry returns an empty registry.
-func NewRegistry() *Registry { return &Registry{pools: map[string]*pool{}} }
+func NewRegistry() *Registry { return &Registry{pools: map[string]*pool{}, done: make(chan struct{})} }
 
 // Register adds a model. Instances < 1 means 1.
 func (r *Registry) Register(s Spec) error {
@@ -94,24 +97,34 @@ func (r *Registry) Models() []ModelInfo {
 
 // Lease is an instance checked out of the pool. Release it exactly once.
 type Lease struct {
-	m    Model
-	r    *Registry
-	p    *pool
-	once sync.Once
+	m        Model
+	r        *Registry
+	p        *pool
+	once     sync.Once
+	released atomic.Bool // a released lease must not touch the instance again
 }
 
 // Synthesize runs on the leased instance.
 func (l *Lease) Synthesize(ctx context.Context, r Request) (Audio, error) {
+	if l.released.Load() {
+		return Audio{}, ErrLeaseReleased
+	}
 	return l.m.Synthesize(ctx, r)
 }
 
 // Model is the leased instance; do not keep it after Release, and do not Close it.
-func (l *Lease) Model() Model { return l.m }
+func (l *Lease) Model() Model {
+	if l.released.Load() {
+		return nil
+	}
+	return l.m
+}
 
 // Release returns the instance to its pool (or closes it if the registry was
 // closed meanwhile).
 func (l *Lease) Release() {
 	l.once.Do(func() {
+		l.released.Store(true)
 		// r.mu is held while parking the instance so Close cannot miss it.
 		l.r.mu.Lock()
 		closed := l.r.closed
@@ -143,7 +156,16 @@ func (r *Registry) Acquire(ctx context.Context, id string) (*Lease, error) {
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	case <-r.done:
+		return nil, ErrRegistryClosed
 	case <-p.slots:
+	}
+	r.mu.Lock()
+	closed = r.closed
+	r.mu.Unlock()
+	if closed { // do not load a model during shutdown
+		p.slots <- struct{}{}
+		return nil, ErrRegistryClosed
 	}
 	p.mu.Lock()
 	if n := len(p.idle); n > 0 {
@@ -222,6 +244,7 @@ func (r *Registry) Close() error {
 		return nil
 	}
 	r.closed = true
+	close(r.done)
 	var idle []Model
 	for _, p := range r.pools {
 		p.mu.Lock()

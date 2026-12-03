@@ -32,11 +32,19 @@ func runSay(ctx context.Context, args []string, out io.Writer) error {
 	threads := fs.Int("threads", 0, "threads (0 = the model default)")
 	repeat := fs.Int("repeat", 1, "synthesize N times and report the last run (warm timing)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), `usage: abook-voice say [-m kokoro] [-v af_heart] [-o out.wav] [-f file] "text"`)
+		fmt.Fprintln(fs.Output(), `usage: abook-voice say [-m kokoro] [-v af_heart] [-o out.wav] -f sentence.txt | -- "text"`)
 		fs.PrintDefaults()
 	}
+	// flag errors quote the bad argument, which may be a line of dialogue
+	// ("- Ce faci?"): print a fixed message instead.
+	fs.SetOutput(io.Discard)
 	if err := fs.Parse(args); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(os.Stderr)
+			fs.Usage()
+			return err
+		}
+		return errors.New("say: invalid flags (put the text after -- or in a file with -f)")
 	}
 	text, err := sayText(fs.Args(), *textFile)
 	if err != nil {

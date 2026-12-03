@@ -5,7 +5,9 @@ import (
 	"errors"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine"
@@ -39,7 +41,7 @@ func TestConfigMatchesApp(t *testing.T) {
 		kc.Lang != "en-us" || kc.LengthScale != 1 {
 		t.Errorf("kokoro: %+v", kc)
 	}
-	if k.MaxNumSentences != 1 || k.Model.Provider != "cpu" || k.Model.NumThreads != 4 {
+	if k.MaxNumSentences != 1 || k.Model.Provider != "cpu" || k.Model.NumThreads != 4 || k.Model.Debug != 0 {
 		t.Errorf("kokoro runtime: %+v", k)
 	}
 	p, err := Config(manifest(t, "piper-lessac-medium"), "/m/p", Options{NumThreads: 3, Provider: "cuda"})
@@ -63,7 +65,7 @@ func TestConfigRejectsBadManifests(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	m = manifest(t, "piper-lessac-medium")
-	m.Config = map[string]string{"model": "en_US-lessac-medium.onnx", "tokens": "tokens.txt", "noiseScale": "loud"}
+	m.Config = map[string]string{"model": "en_US-lessac-medium.onnx", "tokens": "tokens.txt", "noiseScale": "NaN"}
 	if _, err := Config(m, "/x", Options{}); err == nil {
 		t.Fatal("bad scale accepted")
 	}
@@ -139,5 +141,45 @@ func TestKokoroSidsExist(t *testing.T) {
 	defer func() { _ = md.Close() }()
 	if n := md.tts.NumSpeakers(); n != 54 {
 		t.Fatalf("kokoro v1.0 has 54 speakers, got %d (wrong archive?)", n)
+	}
+}
+
+// The marker is made-up words (out of vocabulary for both models).
+const stderrMarker = "Zyxquorblat Vrennikoff plimbarescu"
+
+// TestLibraryStderrHasNoText runs the models in a child process and checks
+// that sherpa-onnx/espeak-ng write nothing of the text to stderr/stdout
+// (that output bypasses slog and would end up in docker logs).
+func TestLibraryStderrHasNoText(t *testing.T) {
+	if os.Getenv("ABV_STDERR_CHILD") == "1" {
+		for _, tc := range []struct{ id, voice string }{{"kokoro-v1_0-int8", "af_heart"}, {"piper-lessac-medium", "lessac"}} {
+			m, dir := installed(t, tc.id)
+			md, err := New(m, dir, Options{NumThreads: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := md.Synthesize(context.Background(), engine.Request{Voice: tc.voice, Text: stderrMarker + " — «ăîșț» 42%!"}); err != nil {
+				t.Fatal(err)
+			}
+			_ = md.Close()
+		}
+		return
+	}
+	installed(t, "kokoro-v1_0-int8")
+	installed(t, "piper-lessac-medium")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLibraryStderrHasNoText$", "-test.v")
+	cmd.Env = append(os.Environ(), "ABV_STDERR_CHILD=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("child failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: TestLibraryStderrHasNoText") {
+		t.Fatalf("child did not run the models:\n%s", out)
+	}
+	low := strings.ToLower(string(out))
+	for _, w := range strings.Fields(strings.ToLower(stderrMarker)) {
+		if strings.Contains(low, w) {
+			t.Fatalf("library output contains the text (%q)", w)
+		}
 	}
 }

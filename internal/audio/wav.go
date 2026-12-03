@@ -21,9 +21,16 @@ func PCM16(samples []float32) []int16 {
 	return out
 }
 
+// Limits for WAV files (ReadWAV parses untrusted files from the phone).
+const (
+	minRate     = 8000
+	maxRate     = 384000
+	maxWAVBytes = 256 << 20
+)
+
 // WriteWAV writes mono PCM16 WAV.
 func WriteWAV(w io.Writer, samples []float32, rate int) error {
-	if rate <= 0 || rate > 384000 {
+	if rate < minRate || rate > maxRate {
 		return errors.New("wav: sample rate out of range")
 	}
 	data := uint64(len(samples)) * 2
@@ -96,12 +103,28 @@ func ReadWAV(r io.Reader) ([]float32, int, error) {
 			if !haveFmt {
 				return nil, 0, errors.New("wav: data before fmt")
 			}
-			if (format != 1 && format != 0xFFFE) || bits != 16 || channels == 0 || rate == 0 {
+			if (format != 1 && format != 0xFFFE) || bits != 16 || channels == 0 || channels > 8 {
 				return nil, 0, fmt.Errorf("wav: want PCM16, got format %d, %d bits, %d channels", format, bits, channels)
 			}
-			pcm := make([]int16, ch.Size/2)
-			if err := binary.Read(r, binary.LittleEndian, pcm); err != nil {
+			if rate < minRate || rate > maxRate {
+				return nil, 0, fmt.Errorf("wav: sample rate %d out of range", rate)
+			}
+			// The header size is untrusted: read what is really there, up to
+			// a cap (0xFFFFFFFF = streamed WAV, read to EOF).
+			want := int64(ch.Size)
+			if ch.Size == math.MaxUint32 || want > maxWAVBytes {
+				want = maxWAVBytes + 1
+			}
+			raw, err := io.ReadAll(io.LimitReader(r, want))
+			if err != nil {
 				return nil, 0, fmt.Errorf("wav: %w", err)
+			}
+			if int64(len(raw)) > maxWAVBytes {
+				return nil, 0, fmt.Errorf("wav: data larger than %d bytes", maxWAVBytes)
+			}
+			pcm := make([]int16, len(raw)/2)
+			for i := range pcm {
+				pcm[i] = int16(binary.LittleEndian.Uint16(raw[2*i:])) //nolint:gosec // reinterpreting PCM16 bits
 			}
 			n := len(pcm) / int(channels)
 			out := make([]float32, n)

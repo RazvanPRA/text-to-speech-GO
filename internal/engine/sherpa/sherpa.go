@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -92,6 +93,9 @@ func New(m models.Manifest, dir string, opt Options) (*Model, error) {
 // Config builds the sherpa-onnx configuration exactly like ABook's
 // NeuralModels.kt: MaxNumSentences 1, explicit scales, speed 1.0.
 func Config(m models.Manifest, dir string, opt Options) (*so.OfflineTtsConfig, error) {
+	if err := m.Validate(); err != nil { // paths must stay inside keep, sids >= 0
+		return nil, err
+	}
 	file := func(key string) string {
 		if v := m.Config[key]; v != "" {
 			return filepath.Join(dir, filepath.FromSlash(v))
@@ -105,7 +109,7 @@ func Config(m models.Manifest, dir string, opt Options) (*so.OfflineTtsConfig, e
 			return def
 		}
 		f, err := strconv.ParseFloat(v, 32)
-		if err != nil || f <= 0 {
+		if err != nil || !(f > 0) || math.IsInf(f, 0) { // also rejects NaN
 			errs = append(errs, fmt.Errorf("config %s=%q: want a positive number", key, v))
 		}
 		return float32(f)
@@ -135,6 +139,7 @@ func Config(m models.Manifest, dir string, opt Options) (*so.OfflineTtsConfig, e
 	}
 	mc.NumThreads = firstPositive(opt.NumThreads, m.Defaults.NumThreads, 2)
 	mc.Provider = firstNonEmpty(opt.Provider, m.Defaults.Provider, "cpu")
+	mc.Debug = 0 // debug output prints the input text to stderr
 	return &so.OfflineTtsConfig{Model: mc, MaxNumSentences: 1}, nil
 }
 
