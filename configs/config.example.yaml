@@ -1,0 +1,14 @@
+# abook-voice-server configuration. Every key can be overridden by ABV_* env vars.
+listen: ":7878"
+hostLanIp: ""                 # your PC's LAN IP, used in the pairing QR (ABV_HOST_LAN_IP)
+databaseUrl: ""               # set by docker-compose (ABV_DATABASE_URL)
+modelsDir: /data/models
+audioDir: /data/audio
+logLevel: info
+engine: fake                  # fake | sherpa (S3) | sidecar (S8)
+shutdownTimeout: 10s
+limits:
+  maxSentenceChars: 400       # ABook's MAX_SENTENCE_CHARS
+  maxJobSentences: 30000
+  maxConnections: 4
+  chaptersInFlight: 2

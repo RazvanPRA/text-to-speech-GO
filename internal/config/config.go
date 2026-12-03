@@ -1,0 +1,120 @@
+// Package config loads the server configuration from a YAML file and
+// ABV_* environment variables (environment wins).
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config is the whole server configuration.
+type Config struct {
+	Listen      string        `yaml:"listen"`
+	HostLANIP   string        `yaml:"hostLanIp"`
+	DatabaseURL string        `yaml:"databaseUrl"`
+	ModelsDir   string        `yaml:"modelsDir"`
+	AudioDir    string        `yaml:"audioDir"`
+	LogLevel    string        `yaml:"logLevel"`
+	Engine      string        `yaml:"engine"`
+	Limits      Limits        `yaml:"limits"`
+	Shutdown    time.Duration `yaml:"shutdownTimeout"`
+}
+
+// Limits protects the server from oversized or abusive clients.
+type Limits struct {
+	MaxSentenceChars  int `yaml:"maxSentenceChars"`
+	MaxJobSentences   int `yaml:"maxJobSentences"`
+	MaxConnections    int `yaml:"maxConnections"`
+	ChaptersInFlight  int `yaml:"chaptersInFlight"`
+}
+
+// Default returns the configuration used when nothing is set.
+func Default() Config {
+	return Config{
+		Listen:    ":7878",
+		ModelsDir: "/data/models",
+		AudioDir:  "/data/audio",
+		LogLevel:  "info",
+		Engine:    "fake",
+		Limits: Limits{
+			MaxSentenceChars: 400,
+			MaxJobSentences:  30000,
+			MaxConnections:   4,
+			ChaptersInFlight: 2,
+		},
+		Shutdown: 10 * time.Second,
+	}
+}
+
+// Load reads path (optional, "" skips the file) and applies env overrides.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	if path != "" {
+		b, err := os.ReadFile(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			// a missing file is fine: defaults + env
+		case err != nil:
+			return cfg, fmt.Errorf("read config: %w", err)
+		default:
+			if err := yaml.Unmarshal(b, &cfg); err != nil {
+				return cfg, fmt.Errorf("parse config: %w", err)
+			}
+		}
+	}
+	if err := applyEnv(&cfg, os.LookupEnv); err != nil {
+		return cfg, err
+	}
+	return cfg, cfg.Validate()
+}
+
+type lookupFunc func(string) (string, bool)
+
+func applyEnv(cfg *Config, lookup lookupFunc) error {
+	str := map[string]*string{
+		"ABV_LISTEN":       &cfg.Listen,
+		"ABV_HOST_LAN_IP":  &cfg.HostLANIP,
+		"ABV_DATABASE_URL": &cfg.DatabaseURL,
+		"ABV_MODELS_DIR":   &cfg.ModelsDir,
+		"ABV_AUDIO_DIR":    &cfg.AudioDir,
+		"ABV_LOG_LEVEL":    &cfg.LogLevel,
+		"ABV_ENGINE":       &cfg.Engine,
+	}
+	for k, p := range str {
+		if v, ok := lookup(k); ok && v != "" {
+			*p = v
+		}
+	}
+	ints := map[string]*int{
+		"ABV_MAX_SENTENCE_CHARS": &cfg.Limits.MaxSentenceChars,
+		"ABV_MAX_JOB_SENTENCES":  &cfg.Limits.MaxJobSentences,
+		"ABV_MAX_CONNECTIONS":    &cfg.Limits.MaxConnections,
+	}
+	for k, p := range ints {
+		if v, ok := lookup(k); ok && v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return fmt.Errorf("%s: %w", k, err)
+			}
+			*p = n
+		}
+	}
+	return nil
+}
+
+// Validate rejects configurations the server cannot run with.
+func (c Config) Validate() error {
+	if c.Listen == "" {
+		return errors.New("listen must be set")
+	}
+	if c.Limits.MaxSentenceChars <= 0 || c.Limits.MaxJobSentences <= 0 ||
+		c.Limits.MaxConnections <= 0 || c.Limits.ChaptersInFlight <= 0 {
+		return errors.New("limits must be positive")
+	}
+	return nil
+}
