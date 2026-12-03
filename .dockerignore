@@ -1,0 +1,7 @@
+.git
+.claude
+.env
+out/
+models/**/*.onnx
+models/**/*.bin
+**/*.wav

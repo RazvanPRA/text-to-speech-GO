@@ -1,0 +1,32 @@
+# syntax=docker/dockerfile:1.7
+# abook-voice-server: cgo build stage + slim runtime.
+
+ARG GO_VERSION=1.26
+FROM golang:${GO_VERSION}-bookworm AS build
+WORKDIR /src
+ENV CGO_ENABLED=1 GOFLAGS=-trimpath
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+ARG VERSION=dev
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go build -ldflags "-s -w -X main.version=${VERSION}" -o /out/abook-voice ./cmd/abook-voice
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates tzdata \
+ && apt-get clean && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10001 abook \
+ && useradd --system --uid 10001 --gid abook --home /data abook \
+ && mkdir -p /data/models /data/audio /app/configs \
+ && chown -R abook:abook /data
+COPY --from=build /out/abook-voice /usr/local/bin/abook-voice
+COPY configs/config.example.yaml /app/configs/config.yaml
+USER abook
+WORKDIR /data
+ENV ABV_CONFIG=/app/configs/config.yaml
+EXPOSE 7878
+HEALTHCHECK --interval=15s --timeout=4s --start-period=10s --retries=3 \
+  CMD ["abook-voice", "healthcheck"]
+ENTRYPOINT ["abook-voice"]
+CMD ["serve"]

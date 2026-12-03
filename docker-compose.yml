@@ -1,0 +1,44 @@
+name: abook-voice
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-abook_voice}
+      POSTGRES_USER: ${POSTGRES_USER:-abook}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # Not published to the host. Use `make psql`.
+
+  server:
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-dev}
+    image: abook-voice:${VERSION:-dev}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ABV_DATABASE_URL: postgres://${POSTGRES_USER:-abook}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-abook_voice}?sslmode=disable
+      ABV_HOST_LAN_IP: ${HOST_LAN_IP:-}
+      ABV_ENGINE: ${ABV_ENGINE:-fake}
+      ABV_LOG_LEVEL: ${ABV_LOG_LEVEL:-info}
+    ports:
+      - "${PUBLISH_ADDR:-0.0.0.0}:7878:7878"
+    volumes:
+      - models:/data/models
+      - audio:/data/audio
+
+volumes:
+  pgdata:
+  models:
+  audio:
