@@ -28,7 +28,7 @@ func commands() []command {
 		{"healthcheck", "probe /healthz (used by the Docker healthcheck)", runHealthcheck},
 		{"migrate", "up | down --yes | status of the database schema", runMigrate},
 		{"models", "list | fetch [--force] [id...] | verify [id...] | install-archive <id> <file>", runModels},
-		{"say", "synthesize one text to a WAV file (S3)", stub("S3")},
+		{"say", "synthesize one text to a WAV: say [-m kokoro] [-v af_heart] [-o f.wav] \"text\"", runSay},
 		{"client", "reference WebSocket client for a text file (S6)", stub("S6")},
 		{"pair", "show a pairing code and QR for the phone (S7)", stub("S7")},
 		{"bench", "measure RTF per model (S9)", stub("S9")},

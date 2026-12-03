@@ -6,3 +6,4 @@ models/**/*.bin
 models/**/tokens.txt
 models/**/espeak-ng-data/
 *.wav
+/out/

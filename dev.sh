@@ -33,6 +33,9 @@ case "$cmd" in
   sqlc)   tools sqlc "${@:-generate}" ;;
   e2e)    echo "e2e arrives in S6 (CLI client against the compose stack)"; exit 0 ;;
   models) compose run --rm --no-deps server models "${@:-list}" ;;
+  say)    # WAVs land in ./out (bind mount); the text is never printed
+          mkdir -p out
+          MSYS_NO_PATHCONV=1 compose run --rm --no-deps -v "$(pwd -W 2>/dev/null || pwd)/out:/out" -w /out server say "$@" ;;
   health) curl -fsS "http://127.0.0.1:7878/healthz"; echo ;;
   help|*)
     cat <<'EOF'
@@ -44,6 +47,7 @@ usage: ./dev.sh <command>
   tools                                          rebuild the toolbox image
   e2e                                            end-to-end (S6)
   models [list|fetch|verify] [id...]             manage voice models in the models volume
+  say [-m kokoro] [-v af_heart] [-o f.wav] "text"  synthesize to ./out/ (WAV)
 EOF
     ;;
 esac

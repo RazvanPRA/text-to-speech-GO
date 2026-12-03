@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"flag"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -32,10 +34,10 @@ func TestRunUnknownShowsUsage(t *testing.T) {
 
 func TestStubReportsMilestone(t *testing.T) {
 	var out, errb bytes.Buffer
-	if code := run(context.Background(), []string{"say"}, &out, &errb); code != 1 {
+	if code := run(context.Background(), []string{"client"}, &out, &errb); code != 1 {
 		t.Fatalf("code %d", code)
 	}
-	if !strings.Contains(errb.String(), "S3") {
+	if !strings.Contains(errb.String(), "S6") {
 		t.Fatalf("got %s", errb.String())
 	}
 }
@@ -90,5 +92,21 @@ func TestSplitActionAcceptsBothOrders(t *testing.T) {
 		if action != "down" || !*yes {
 			t.Fatalf("%v: action %q yes %v", args, action, *yes)
 		}
+	}
+}
+
+func TestSayTextSources(t *testing.T) {
+	if got, err := sayText([]string{"Hello", "world."}, ""); err != nil || got != "Hello world." {
+		t.Fatalf("args: %q %v", got, err)
+	}
+	p := filepath.Join(t.TempDir(), "t.txt")
+	if err := os.WriteFile(p, []byte("  From a file.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := sayText(nil, p); err != nil || got != "From a file." {
+		t.Fatalf("file: %q %v", got, err)
+	}
+	if _, err := sayText([]string{"  "}, ""); err == nil {
+		t.Fatal("empty text accepted")
 	}
 }
