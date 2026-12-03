@@ -72,3 +72,24 @@ func TestValidateRejectsZeroShutdown(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestMaintenanceDefaultsAndEnv(t *testing.T) {
+	cfg := Default()
+	if cfg.Maintenance.AudioCapBytes() != 20<<30 {
+		t.Fatalf("cap %d", cfg.Maintenance.AudioCapBytes())
+	}
+	t.Setenv("ABV_AUDIO_CAP_GB", "0.5")
+	t.Setenv("ABV_JOB_RETENTION", "48h")
+	t.Setenv("ABV_PURGE_INTERVAL", "1h")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Maintenance.AudioCapBytes() != 1<<29 || cfg.Maintenance.JobRetention.Hours() != 48 || cfg.Maintenance.Interval.Hours() != 1 {
+		t.Fatalf("got %+v", cfg.Maintenance)
+	}
+	t.Setenv("ABV_AUDIO_CAP_GB", "-1")
+	if _, err := Load(""); err == nil {
+		t.Fatal("negative cap accepted")
+	}
+}

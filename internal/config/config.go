@@ -23,8 +23,19 @@ type Config struct {
 	LogLevel    string        `yaml:"logLevel"`
 	Engine      string        `yaml:"engine"`
 	Limits      Limits        `yaml:"limits"`
+	Maintenance Maintenance   `yaml:"maintenance"`
 	Shutdown    time.Duration `yaml:"shutdownTimeout"`
 }
+
+// Maintenance configures the periodic clean-up (internal/purge).
+type Maintenance struct {
+	Interval     time.Duration `yaml:"interval"`     // how often the purge runs
+	JobRetention time.Duration `yaml:"jobRetention"` // idle finished/abandoned jobs are deleted after this
+	AudioCapGB   float64       `yaml:"audioCapGb"`   // audio cache cap; 0 disables eviction
+}
+
+// AudioCapBytes converts the cap to bytes.
+func (m Maintenance) AudioCapBytes() int64 { return int64(m.AudioCapGB * (1 << 30)) }
 
 // Limits protects the server from oversized or abusive clients.
 type Limits struct {
@@ -47,6 +58,11 @@ func Default() Config {
 			MaxJobSentences:  30000,
 			MaxConnections:   4,
 			ChaptersInFlight: 2,
+		},
+		Maintenance: Maintenance{
+			Interval:     24 * time.Hour,
+			JobRetention: 30 * 24 * time.Hour,
+			AudioCapGB:   20,
 		},
 		Shutdown: 10 * time.Second,
 	}
@@ -106,12 +122,26 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 			*p = n
 		}
 	}
-	if v, ok := lookup("ABV_SHUTDOWN_TIMEOUT"); ok && v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil {
-			return fmt.Errorf("ABV_SHUTDOWN_TIMEOUT: %w", err)
+	durs := map[string]*time.Duration{
+		"ABV_SHUTDOWN_TIMEOUT": &cfg.Shutdown,
+		"ABV_PURGE_INTERVAL":   &cfg.Maintenance.Interval,
+		"ABV_JOB_RETENTION":    &cfg.Maintenance.JobRetention,
+	}
+	for k, p := range durs {
+		if v, ok := lookup(k); ok && v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				return fmt.Errorf("%s: %w", k, err)
+			}
+			*p = d
 		}
-		cfg.Shutdown = d
+	}
+	if v, ok := lookup("ABV_AUDIO_CAP_GB"); ok && v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return fmt.Errorf("ABV_AUDIO_CAP_GB: %w", err)
+		}
+		cfg.Maintenance.AudioCapGB = f
 	}
 	return nil
 }
@@ -127,6 +157,9 @@ func (c Config) Validate() error {
 	}
 	if c.Shutdown <= 0 {
 		return errors.New("shutdownTimeout must be positive")
+	}
+	if c.Maintenance.Interval <= 0 || c.Maintenance.JobRetention <= 0 || c.Maintenance.AudioCapGB < 0 {
+		return errors.New("maintenance: interval and jobRetention must be positive, audioCapGb >= 0")
 	}
 	return nil
 }

@@ -12,3 +12,7 @@ limits:
   maxJobSentences: 30000
   maxConnections: 4
   chaptersInFlight: 2
+maintenance:
+  interval: 24h               # purge: leftover text, old jobs, audio cache cap
+  jobRetention: 720h          # 30 days
+  audioCapGb: 20              # 0 disables eviction

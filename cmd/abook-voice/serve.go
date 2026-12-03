@@ -16,7 +16,9 @@ import (
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine/fake"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/logging"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/purge"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/server"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/store/pgstore"
 )
 
 func runServe(ctx context.Context, args []string, _ io.Writer) error {
@@ -41,6 +43,15 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 	if pool != nil {
 		defer pool.Close()
 		deps.checks = append(deps.checks, db.Health{Pool: pool})
+		purger := &purge.Purger{
+			Store:         pgstore.New(pool),
+			AudioDir:      cfg.AudioDir,
+			MaxCacheBytes: cfg.Maintenance.AudioCapBytes(),
+			JobRetention:  cfg.Maintenance.JobRetention,
+			Interval:      cfg.Maintenance.Interval,
+			Log:           log,
+		}
+		go purger.Run(ctx)
 	}
 	// Request contexts are NOT tied to the signal context, so in-flight
 	// requests can drain during Shutdown; they are cancelled after it.
