@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RazvanPRA/text-to-speech-GO/internal/config"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/db"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine/fake"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/logging"
@@ -32,6 +33,14 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 	deps, err := buildDeps(cfg)
 	if err != nil {
 		return err
+	}
+	pool, err := openDatabase(ctx, cfg, log)
+	if err != nil {
+		return err
+	}
+	if pool != nil {
+		defer pool.Close()
+		deps.checks = append(deps.checks, db.Health{Pool: pool})
 	}
 	// Request contexts are NOT tied to the signal context, so in-flight
 	// requests can drain during Shutdown; they are cancelled after it.

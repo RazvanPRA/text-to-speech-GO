@@ -17,17 +17,20 @@ case "$cmd" in
   ps)     compose ps ;;
   psql)   compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' ;;
   tools)  compose --profile tools build tools ;;
-  fmt)    tools sh -c 'gofmt -w $(git ls-files "*.go" 2>/dev/null || find . -name "*.go")' ;;
+  fmt)    tools gofmt -w . ;;
   lint)   tools golangci-lint run ./... ;;
   test)   tools go test -race -count=1 "${@:-./...}" ;;
   check)
     tools sh -c '
       set -e
       echo "== gofmt";  out=$(gofmt -l .); [ -z "$out" ] || { echo "$out"; exit 1; }
+      echo "== sqlc";   sqlc diff
       echo "== go vet"; go vet ./...
       echo "== lint";   golangci-lint run ./...
       echo "== test";   go test -race -count=1 ./...
     ' ;;
+  go)     tools go "$@" ;;
+  sqlc)   tools sqlc "${@:-generate}" ;;
   e2e)    echo "e2e arrives in S6 (CLI client against the compose stack)"; exit 0 ;;
   health) curl -fsS "http://127.0.0.1:7878/healthz"; echo ;;
   help|*)
@@ -36,6 +39,7 @@ usage: ./dev.sh <command>
   up | down | logs [svc] | ps | psql | health   compose stack
   check                                          gofmt + vet + golangci-lint + go test -race (in Docker)
   lint | test [pkgs] | fmt                       single steps (in Docker)
+  go <args> | sqlc [generate|diff|vet]           run go or sqlc in the toolbox
   tools                                          rebuild the toolbox image
   e2e                                            end-to-end (S6)
 EOF
