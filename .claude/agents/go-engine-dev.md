@@ -10,7 +10,7 @@ Files you own: `internal/engine/**`, `internal/audio/**`, `internal/models/**`, 
 
 Rules specific to you:
 - sherpa-onnx-go is pinned to **1.13.8**, the same as the ABook app (2.x drops espeak-ng). cgo only builds inside the Docker build image.
-- A `Model` is used by one goroutine at a time. Parallelism comes from several instances per model.
+- A `Model` is used by one goroutine at a time. **You own the instance pool** (`Registry.Acquire/Release`); the scheduler only calls it.
 - Synthesis always runs at speed 1.0. Voice keys and sids must match ABook's `NeuralModels.kt` (af_heart=3, af_bella=2, am_michael=16, am_fenrir=14).
 - Every model file has a pinned SHA-256, and a mismatch is refused.
 - Parity with the phone is checked by the RMS of the difference against a threshold, not byte for byte.

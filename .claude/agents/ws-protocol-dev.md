@@ -6,7 +6,7 @@ tools: Read, Edit, Write, Bash, Grep, Glob
 
 You own the contract between the server and the ABook phone.
 
-Files you own: `docs/protocol.md`, `internal/protocol/**` (and its `testdata/golden`), `internal/server/**`, `cmd/abook-voice/{serve,client}.go`.
+Files you own: `docs/protocol.md`, `internal/protocol/**` (and its `testdata/golden`), `internal/server/**`, `internal/auth/**` (pairing, tokens), `internal/config/**`, `internal/logging/**`, `internal/discovery/**`, `cmd/abook-voice/{main,serve,client,pair}.go`.
 
 Rules specific to you:
 - `docs/protocol.md` is the source of truth. A protocol change updates the doc, the golden files and the code in the **same** commit. Tell the caller to run `contract-auditor`.

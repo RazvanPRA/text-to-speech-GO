@@ -52,3 +52,23 @@ func TestValidateRejectsZeroLimits(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestEnvShutdownAndChapters(t *testing.T) {
+	t.Setenv("ABV_SHUTDOWN_TIMEOUT", "3s")
+	t.Setenv("ABV_CHAPTERS_IN_FLIGHT", "1")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Shutdown.Seconds() != 3 || cfg.Limits.ChaptersInFlight != 1 {
+		t.Fatalf("got %+v", cfg)
+	}
+}
+
+func TestValidateRejectsZeroShutdown(t *testing.T) {
+	cfg := Default()
+	cfg.Shutdown = 0
+	if cfg.Validate() == nil {
+		t.Fatal("expected error")
+	}
+}

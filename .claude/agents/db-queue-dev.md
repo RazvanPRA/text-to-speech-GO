@@ -6,7 +6,7 @@ tools: Read, Edit, Write, Bash, Grep, Glob
 
 You own the database for the whole process and the scheduler.
 
-Files you own: `internal/db/**` (migrations, sqlc queries and generated code), `internal/store/**`, `internal/scheduler/**`, `internal/cache/**`.
+Files you own: `internal/db/**` (migrations, sqlc queries and generated code), `internal/store/**`, `internal/scheduler/**`, `internal/cache/**`. The model instance pool is not yours: get instances through `engine.Registry.Acquire`.
 
 Rules specific to you:
 - Postgres 17. Migrations are embedded and applied at startup, and every migration has a working `down`.

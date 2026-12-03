@@ -30,7 +30,7 @@ The milestones in §6 and the protocol in §4 have been updated to match. Git ru
 
 ## 2. Decisions
 
-1. **Go 1.23+ with cgo.** Native synthesis goes through [sherpa-onnx-go](https://github.com/k2-fsa/sherpa-onnx-go), which covers Kokoro, Piper/VITS, Matcha, Kitten and the other ONNX models in sherpa-onnx. The version is pinned to **1.13.8**, the same as the app (2.x dropped espeak-ng, which Piper needs).
+1. **Go 1.26 with cgo, built inside Docker.** The CLI uses stdlib `flag` with a small dispatcher (no cobra). Nested commands such as `models list|fetch|verify` dispatch the same way. Native synthesis goes through [sherpa-onnx-go](https://github.com/k2-fsa/sherpa-onnx-go), which covers Kokoro, Piper/VITS, Matcha, Kitten and the other ONNX models in sherpa-onnx. The version is pinned to **1.13.8**, the same as the app (2.x dropped espeak-ng, which Piper needs).
 2. **"Any model" means one engine interface with these adapters:**
    - `sherpa`: in process, through cgo. This is the fast path and the default.
    - `sidecar`: a separate process (usually Python) that implements `proto/engine.proto` over gRPC. This is how models that exist only in PyTorch come in: XTTS-v2, F5-TTS, StyleTTS2, Chatterbox, Orpheus…
@@ -40,7 +40,7 @@ The milestones in §6 and the protocol in §4 have been updated to match. Git ru
    `onnxruntime_go` is not used directly: each model needs its own front end (phonemizer, tokenizer), and sherpa-onnx already has it.
 3. **The wire format is PCM16 mono at the model's rate** (Kokoro at 24 kHz is 48 KB/s). A 10-hour book is ~1.7 GB, a few minutes over Wi-Fi. The phone converts to AAC anyway (`AudioCache.store` → `AacCodec`). FLAC and Opus can come later, negotiated in `hello`.
 4. **Synthesis always runs at speed 1.0.** Speed and pitch are applied at playback, on the phone (ABook M6, decision 4). The server never receives a speed, so the audio stays valid whenever the speed changes.
-5. **Text never appears in the logs.** The books are copyrighted, so only hashes and lengths are logged. The server cache is keyed by a hash, and the text is never written to disk.
+5. **Text never appears in the logs.** The books are copyrighted, so only hashes and lengths are logged. The server cache is keyed by a hash. The text lives only in Postgres (`sentences.text`) until its chapter is acked, then it is purged (§0).
 6. **Every model has an exact signature.** The manifest holds a URL and a SHA-256 for each file, and `models fetch` refuses any mismatch (as `npm run tts:model` does).
 7. **Parity with the phone is checked, not assumed.** A different onnxruntime build (another CPU, a GPU) can produce small sample differences. The parity test compares the RMS of the difference against a threshold, not byte for byte.
 
@@ -56,12 +56,14 @@ internal/engine/openaihttp/ local server compatible with /v1/audio/speech
 internal/engine/fake/     test engine (a sine wave, length proportional to the text)
 internal/models/          YAML manifest, fetch, SHA-256 check, model directory
 internal/audio/           float32 ↔ PCM16, resampling, WAV, (later FLAC/Opus), normalization
-internal/scheduler/       priority queues, instance pool per model, cancel
+internal/scheduler/       Postgres-backed queue workers, priorities, retries, cancel (asks internal/engine for a model instance)
 internal/cache/           content-addressed disk cache with an LRU cap
 internal/protocol/        JSON messages + binary frames, versioned (v1)
 internal/server/          WebSocket /v1/ws, HTTP /v1/*, /healthz, /metrics
 internal/auth/            pairing (code/QR), token, constant-time comparison
-internal/discovery/       mDNS announcement _abook-voice._tcp
+internal/discovery/       (optional, native run only) mDNS announcement _abook-voice._tcp
+internal/db/              pgx pool, goose migrations, sqlc queries
+internal/store/           JobStore, CacheStore, DeviceStore (Postgres + in-memory fakes)
 proto/engine.proto        the sidecar contract
 sidecars/python/          adapter skeleton + an example (XTTS or F5-TTS)
 models/<id>/model.yaml    manifests (model files are never committed)
@@ -96,7 +98,7 @@ type Audio struct {
 }
 ```
 
-A model is used by one thread at a time, like `ModelHost.use` in the app. Parallelism comes from **several instances** of the same model (`instances` in the config), each with `num_threads` threads.
+A model is used by one thread at a time, like `ModelHost.use` in the app. Parallelism comes from **several instances** of the same model (`instances` in the config), each with `num_threads` threads. **The instance pool belongs to `internal/engine`** (the Registry hands out an instance with `Acquire(ctx, model)` and takes it back with `Release`). The scheduler only claims work and calls `Acquire`.
 
 ### A model manifest (`models/kokoro-v1_0-int8/model.yaml`)
 
@@ -110,7 +112,7 @@ sampleRate: 24000
 languages: [en-US]
 files:
   - path: model.int8.onnx
-    url: https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-en-v0_19.tar.bz2  # to pin in S1
+    url: "<pinned in S2: the v1.0 multi-lang int8 archive, not v0_19, whose 11 speakers have different sids>"
     sha256: "<to fill in>"
   # voices.bin, tokens.txt, espeak-ng-data/ ...
 voices:
@@ -127,7 +129,7 @@ The voice keys and `sid`s are the ones in ABook's `NeuralModels.kt`, so the audi
 
 - Three priorities: **`now`** (the next sentence to play), **`soon`** (the prefetch window) and **`prepare`** (the rest of the book). A `now` request jumps ahead of `prepare` requests, but doesn't interrupt a synthesis that already started.
 - `job.cancel` removes everything that hasn't started from the queue. Whatever is already running finishes, but isn't sent.
-- **Flow control** is credit-based: the client announces how many sentences it can take (`credit: 32`), and the server sends no more until the next `ack`. This keeps the phone's memory in check.
+- **Flow control** is per chapter: at most `chaptersInFlight` (2) chapters are pushed to a device before it sends `chapter.ack`. This keeps the phone's memory in check.
 - The server cache is checked before synthesis: a hit is sent at once.
 
 ## 4. Protocol (v1)
@@ -188,12 +190,12 @@ data    []byte
 
 ## 5. Security and network
 
-- By default the server listens only on the LAN interface (`listen: 192.168.x.x:7878`, not `0.0.0.0`). It refuses clients with public IPs.
-- **Pairing.** `abook-voice pair` shows a 6-digit code and a QR code (`abook://voice-server?host=…&port=…&code=…`). The phone exchanges it for a 32-byte token, then stored (hashed) in `config/tokens.json`.
+- Inside the container the server binds `:7878`. On the host, compose publishes it on `PUBLISH_ADDR` (set it to the LAN IP to avoid other interfaces), and a Windows firewall rule allows the Private profile only. Docker Desktop NATs the client's address, so the private-IP check is a second line of defence and the token is the real guard.
+- **Pairing.** `abook-voice pair` shows a 6-digit code and a QR code (`abook://voice-server?host=…&port=…&code=…`). The phone exchanges it for a 32-byte token, stored hashed in the Postgres `devices` table.
 - The token is sent in `hello`. The first message must be `hello`, within 5 s. The token is compared in constant time. Requests are rate-limited per IP.
-- Limits: at most 2,000 characters per sentence, 5,000 sentences per job, 4 connections.
+- Limits: at most 400 characters per sentence (ABook's `MAX_SENTENCE_CHARS`), 30,000 sentences per job, 4 connections.
 - TLS is optional: a self-signed certificate, with its fingerprint pinned on the phone at pairing. The default on the LAN is `ws://`, with a `network_security_config` that allows cleartext traffic to private IPs only.
-- **Discovery:** mDNS `_abook-voice._tcp`, with TXT `protocol=1`. The phone finds it through NSD.
+- **Discovery:** through the pairing QR code (`HOST_LAN_IP`). mDNS `_abook-voice._tcp` is optional and only for a native, non-Docker run.
 
 ## 6. Milestones
 
@@ -243,14 +245,14 @@ This part is done in `ABook`, after S6. The notes below are for the M10 plan the
 
 ## 8. Risks
 
-- **GPU from Go.** The prebuilt sherpa-onnx-go libraries are CPU only. CUDA needs a custom sherpa-onnx build and cgo linking. Checked in S8; on CPU, a PC with 8+ cores still clearly beats the phone.
-- **cgo on Windows** needs gcc (MinGW-w64), and the sherpa-onnx DLLs must sit next to the binary. The simple alternative is WSL2 or Linux.
+- **GPU from Go.** The prebuilt sherpa-onnx-go libraries are CPU only. CUDA needs a custom sherpa-onnx build and cgo linking. Checked in S9 (`Dockerfile.gpu`); on CPU, a PC with 8+ cores still clearly beats the phone.
+- **cgo on Windows** is avoided: builds run in a Linux Docker image.
 - **Model licences.** XTTS-v2 is under the CPML (non-commercial), and espeak-ng is GPL-3. The licence lives in the manifest, and `models list` shows it.
 - **Parity.** Kokoro on the PC may sound very slightly different from Kokoro on the phone. If the difference is audible, the server's audio must go into a separate folder.
-- **Wi-Fi and Doze on the phone.** The connection can drop in the background. Per-sentence resuming (section 4) covers it, and `PrepareService` already runs a foreground service.
+- **Wi-Fi and Doze on the phone.** The connection can drop in the background. Chapter-level resume (unacked chapters are resent, §0/§4) covers it, and `PrepareService` already runs a foreground service.
 
 ## 9. Open questions
 
-1. Which PC runs the server (CPU, an NVIDIA GPU?), and which OS (native Windows or WSL2/Linux)?
-2. Which PyTorch model comes first in S7: XTTS-v2 (voice cloning, non-commercial licence) or F5-TTS?
+1. ~~Which PC/OS?~~ Answered: Windows 11 laptop with an RTX 4050 (6 GB), running Docker Desktop with WSL2.
+2. Which PyTorch model comes first in S8: XTTS-v2 (voice cloning, non-commercial licence) or F5-TTS?
 3. The repo name: `abook-voice-server` is provisional.

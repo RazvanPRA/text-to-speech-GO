@@ -27,10 +27,10 @@ type Config struct {
 
 // Limits protects the server from oversized or abusive clients.
 type Limits struct {
-	MaxSentenceChars  int `yaml:"maxSentenceChars"`
-	MaxJobSentences   int `yaml:"maxJobSentences"`
-	MaxConnections    int `yaml:"maxConnections"`
-	ChaptersInFlight  int `yaml:"chaptersInFlight"`
+	MaxSentenceChars int `yaml:"maxSentenceChars"`
+	MaxJobSentences  int `yaml:"maxJobSentences"`
+	MaxConnections   int `yaml:"maxConnections"`
+	ChaptersInFlight int `yaml:"chaptersInFlight"`
 }
 
 // Default returns the configuration used when nothing is set.
@@ -94,6 +94,7 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 		"ABV_MAX_SENTENCE_CHARS": &cfg.Limits.MaxSentenceChars,
 		"ABV_MAX_JOB_SENTENCES":  &cfg.Limits.MaxJobSentences,
 		"ABV_MAX_CONNECTIONS":    &cfg.Limits.MaxConnections,
+		"ABV_CHAPTERS_IN_FLIGHT": &cfg.Limits.ChaptersInFlight,
 	}
 	for k, p := range ints {
 		if v, ok := lookup(k); ok && v != "" {
@@ -103,6 +104,13 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 			}
 			*p = n
 		}
+	}
+	if v, ok := lookup("ABV_SHUTDOWN_TIMEOUT"); ok && v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("ABV_SHUTDOWN_TIMEOUT: %w", err)
+		}
+		cfg.Shutdown = d
 	}
 	return nil
 }
@@ -115,6 +123,9 @@ func (c Config) Validate() error {
 	if c.Limits.MaxSentenceChars <= 0 || c.Limits.MaxJobSentences <= 0 ||
 		c.Limits.MaxConnections <= 0 || c.Limits.ChaptersInFlight <= 0 {
 		return errors.New("limits must be positive")
+	}
+	if c.Shutdown <= 0 {
+		return errors.New("shutdownTimeout must be positive")
 	}
 	return nil
 }

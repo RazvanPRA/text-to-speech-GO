@@ -31,11 +31,15 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Request contexts are NOT tied to the signal context, so in-flight
+	// requests can drain during Shutdown; they are cancelled after it.
+	reqCtx, cancelReqs := context.WithCancel(context.Background())
+	defer cancelReqs()
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           server.NewHandler(server.Options{Version: version, Logger: log, Checks: deps.checks}),
 		ReadHeaderTimeout: 5 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
+		BaseContext:       func(net.Listener) context.Context { return reqCtx },
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
@@ -63,9 +67,22 @@ func buildDeps(_ config.Config) (deps, error) {
 	return deps{}, nil
 }
 
+// defaultHealthURL probes the port the server is configured to listen on.
+func defaultHealthURL(listen string) string {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil || port == "" {
+		port = "7878"
+	}
+	return "http://127.0.0.1:" + port + "/healthz"
+}
+
 func runHealthcheck(ctx context.Context, args []string, out io.Writer) error {
+	cfg, err := config.Load(os.Getenv("ABV_CONFIG"))
+	if err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
-	url := fs.String("url", "http://127.0.0.1:7878/healthz", "health URL")
+	url := fs.String("url", defaultHealthURL(cfg.Listen), "health URL")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -79,7 +96,7 @@ func runHealthcheck(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("health: %s", res.Status)
 	}
