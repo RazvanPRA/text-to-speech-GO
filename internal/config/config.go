@@ -15,16 +15,17 @@ import (
 
 // Config is the whole server configuration.
 type Config struct {
-	Listen      string        `yaml:"listen"`
-	HostLANIP   string        `yaml:"hostLanIp"`
-	DatabaseURL string        `yaml:"databaseUrl"`
-	ModelsDir   string        `yaml:"modelsDir"`
-	AudioDir    string        `yaml:"audioDir"`
-	LogLevel    string        `yaml:"logLevel"`
-	Engine      string        `yaml:"engine"`
-	Limits      Limits        `yaml:"limits"`
-	Maintenance Maintenance   `yaml:"maintenance"`
-	Shutdown    time.Duration `yaml:"shutdownTimeout"`
+	Listen       string        `yaml:"listen"`
+	HostLANIP    string        `yaml:"hostLanIp"`
+	DatabaseURL  string        `yaml:"databaseUrl"`
+	ModelsDir    string        `yaml:"modelsDir"`
+	ManifestsDir string        `yaml:"manifestsDir"`
+	AudioDir     string        `yaml:"audioDir"`
+	LogLevel     string        `yaml:"logLevel"`
+	Engine       string        `yaml:"engine"`
+	Limits       Limits        `yaml:"limits"`
+	Maintenance  Maintenance   `yaml:"maintenance"`
+	Shutdown     time.Duration `yaml:"shutdownTimeout"`
 }
 
 // Maintenance configures the periodic clean-up (internal/purge).
@@ -48,11 +49,12 @@ type Limits struct {
 // Default returns the configuration used when nothing is set.
 func Default() Config {
 	return Config{
-		Listen:    ":7878",
-		ModelsDir: "/data/models",
-		AudioDir:  "/data/audio",
-		LogLevel:  "info",
-		Engine:    "fake",
+		Listen:       ":7878",
+		ModelsDir:    "/data/models",
+		ManifestsDir: "/app/models",
+		AudioDir:     "/data/audio",
+		LogLevel:     "info",
+		Engine:       "fake",
 		Limits: Limits{
 			MaxSentenceChars: 400,
 			MaxJobSentences:  30000,
@@ -94,13 +96,14 @@ type lookupFunc func(string) (string, bool)
 
 func applyEnv(cfg *Config, lookup lookupFunc) error {
 	str := map[string]*string{
-		"ABV_LISTEN":       &cfg.Listen,
-		"ABV_HOST_LAN_IP":  &cfg.HostLANIP,
-		"ABV_DATABASE_URL": &cfg.DatabaseURL,
-		"ABV_MODELS_DIR":   &cfg.ModelsDir,
-		"ABV_AUDIO_DIR":    &cfg.AudioDir,
-		"ABV_LOG_LEVEL":    &cfg.LogLevel,
-		"ABV_ENGINE":       &cfg.Engine,
+		"ABV_LISTEN":        &cfg.Listen,
+		"ABV_HOST_LAN_IP":   &cfg.HostLANIP,
+		"ABV_DATABASE_URL":  &cfg.DatabaseURL,
+		"ABV_MODELS_DIR":    &cfg.ModelsDir,
+		"ABV_MANIFESTS_DIR": &cfg.ManifestsDir,
+		"ABV_AUDIO_DIR":     &cfg.AudioDir,
+		"ABV_LOG_LEVEL":     &cfg.LogLevel,
+		"ABV_ENGINE":        &cfg.Engine,
 	}
 	for k, p := range str {
 		if v, ok := lookup(k); ok && v != "" {

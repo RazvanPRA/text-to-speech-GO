@@ -27,7 +27,7 @@ func commands() []command {
 		{"serve", "run the HTTP/WebSocket server", runServe},
 		{"healthcheck", "probe /healthz (used by the Docker healthcheck)", runHealthcheck},
 		{"migrate", "up | down --yes | status of the database schema", runMigrate},
-		{"models", "list | fetch | verify voice models (S2)", stub("S2")},
+		{"models", "list | fetch [--force] [id...] | verify [id...] | install-archive <id> <file>", runModels},
 		{"say", "synthesize one text to a WAV file (S3)", stub("S3")},
 		{"client", "reference WebSocket client for a text file (S6)", stub("S6")},
 		{"pair", "show a pairing code and QR for the phone (S7)", stub("S7")},
