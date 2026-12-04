@@ -34,7 +34,9 @@ services:
       ABV_FAKE_DELAY: ${ABV_FAKE_DELAY:-}
       ABV_LOG_LEVEL: ${ABV_LOG_LEVEL:-info}
     ports:
-      - "${PUBLISH_ADDR:-0.0.0.0}:7878:7878"
+      # Fails closed: without PUBLISH_ADDR only this PC can connect. Set it to
+      # HOST_LAN_IP so the phone can (docs/security.md).
+      - "${PUBLISH_ADDR:-127.0.0.1}:7878:7878"
     volumes:
       - models:/data/models
       - audio:/data/audio

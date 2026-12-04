@@ -16,6 +16,7 @@ import (
 	"rsc.io/qr"
 
 	"github.com/RazvanPRA/text-to-speech-GO/internal/auth"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/netguard"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store"
 )
 
@@ -61,7 +62,8 @@ type pairJSON struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
-// pairURI is what the QR code holds. ABook opens it as a deep link.
+// pairURI is what the QR code holds. ABook opens it as a deep link. host is
+// a percent-encoded IP literal (an IPv6 one is not bracketed).
 func pairURI(host string, port int, code string) string {
 	return "abook://voice-server?host=" + url.QueryEscape(host) + "&port=" + strconv.Itoa(port) + "&code=" + code
 }
@@ -83,6 +85,9 @@ func checkPairHost(host string) error {
 func pairAction(ctx context.Context, st store.DeviceStore, o pairOptions, out io.Writer) error {
 	if err := checkPairHost(o.Host); err != nil {
 		return err
+	}
+	if !netguard.Allowed(netip.MustParseAddr(o.Host)) && !o.JSON {
+		fmt.Fprintf(out, "warning: %s is not a private address; unless server.allowPublicClients is on, the server refuses clients there\n", o.Host)
 	}
 	if o.Port < 1 || o.Port > 65535 {
 		return fmt.Errorf("-port %d: 1..65535", o.Port)

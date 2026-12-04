@@ -49,10 +49,18 @@ func NewHandler(o Options) http.Handler {
 		})
 	}
 	registerAPI(mux, o.API)
+	var trusted func(*http.Request) bool
+	switch {
+	case o.API != nil:
+		trusted = func(r *http.Request) bool { return bearerValid(o.API.Store, r) }
+	case o.Hub != nil:
+		trusted = func(r *http.Request) bool { return bearerValid(o.Hub.o.Store, r) }
+	}
 	return netguard.Middleware(mux, netguard.Options{
 		AllowPublic: o.AllowPublicClients,
 		Limiter:     o.IPLimiter,
 		Limited:     netguard.UnderV1,
+		Trusted:     trusted,
 		Log:         o.Logger,
 	})
 }
@@ -72,7 +80,12 @@ func healthz(o Options) http.HandlerFunc {
 		code := http.StatusOK
 		for _, c := range o.Checks {
 			if err := c.Check(ctx); err != nil {
-				res.Checks[c.Name()] = err.Error()
+				// The detail (hosts, user names) goes to the log only:
+				// /healthz needs no token.
+				if o.Logger != nil {
+					o.Logger.Warn("health check failed", "check", c.Name(), "err", err)
+				}
+				res.Checks[c.Name()] = "error"
 				res.Status = "degraded"
 				code = http.StatusServiceUnavailable
 				continue

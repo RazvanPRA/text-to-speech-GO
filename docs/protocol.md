@@ -4,7 +4,7 @@ This is the contract between the server and its clients: the ABook phone (Kotlin
 
 ## Overview
 
-1. The client opens a WebSocket at `ws://<host>:7878/v1/ws` and sends `hello`.
+1. The client opens a WebSocket at `ws://<host>:<port>/v1/ws` (the host and port from pairing; 7878 by default) and sends `hello`. The HTTP routes are under `http://<host>:<port>`. An IPv6 host is written in brackets in these URLs.
 2. The server answers `welcome`, which lists the models it runs and the device's unfinished jobs.
 3. The client submits a whole book: `job.open`, one `job.chapter` per chapter, then `job.close`. The server answers `job.accepted`.
 4. The server synthesizes in the background (a Postgres queue that survives restarts) and sends throttled `job.progress`.
@@ -19,7 +19,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 ## Connection and authentication
 
 - The first message must be `hello`, within **5 s** (`server.helloTimeout`). Otherwise the server sends `error{hello_timeout}` and closes.
-- `token` identifies the device. The phone gets it by pairing (see "Pairing"); `abook-voice device add <name>` also makes one, for development. The server stores only the token's SHA-256. A wrong token gets `error{unauthorized}`.
+- `token` identifies the device. The phone gets it by pairing (see "Pairing"); `abook-voice device add <name>` also makes one, for development. The server stores only the token's SHA-256. A wrong token gets `error{unauthorized}`. **`unauthorized` (and HTTP 401) means the token is dead**, for example because the device was removed while it was offline: the client drops the token and pairs again. `revoked` is the same thing, sent to a connection that is open when the device is removed.
 - `formats` lists the audio formats the client can store, in order of preference. If it does not contain the server's format (`audio.format`, `aac` by default), the server sends `error{unsupported_format}`. The server stores one format and never transcodes.
 - There is **one connection per device**. A new `hello` with the same token closes the older connection with `error{replaced}`.
 - **Revocation.** Removing a device closes its open connection at once with `error{revoked}` (at the latest after `server.sweepEvery`, 5 s, if the server missed the database notification).
@@ -27,7 +27,26 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 - The server pings every 30 s. A client that stops answering is disconnected; its work and its undelivered chapters stay.
 - One message may be at most `limits.maxMessageBytes` (16 MiB). A larger one closes the connection with WebSocket status 1009, without an `error` message. Resending the same chapter would fail again, so a client checks the size of each `job.chapter` against `welcome.limits.maxMessageBytes` before sending it, and synthesizes a chapter that is too big itself. Until `hello` succeeds the limit is 4 KiB.
 - The server does not negotiate WebSocket compression (permessage-deflate). The audio is compressed already.
-- **Before the upgrade**, the server checks the client address and its rate (see "Network guards" under HTTP). A refused upgrade gets a plain HTTP answer (403 `forbidden` or 429 `rate_limited` with `Retry-After`), not a WebSocket `error`. A client waits at least `Retry-After` seconds before it dials again.
+- **Before the upgrade**, the server checks the client address and its rate (see "Network guards" under HTTP). A refused upgrade gets an HTTP answer with a JSON body `{"error":"<code>"}`, not a WebSocket `error`:
+  - 403 `forbidden`: the client address is not private. Retrying does not help.
+  - 429 `rate_limited`, with `Retry-After` in seconds: wait at least that long before dialing again.
+  - A client should send `Authorization: Bearer <token>` on the upgrade request too (`hello` still carries the token). With a valid token the per-IP limit never refuses the upgrade, so another host behind the same NAT cannot lock the device out.
+  - 503 `busy` (too many sockets still in `hello`), `shutting_down` or `no_database`: retry with backoff.
+
+#### Close status
+
+Every `error` that closes the connection is followed by a WebSocket close with status **1008** (policy violation) and the error code as the close reason, so a client that missed the `error` frame can still branch on the reason. Other closes:
+
+| Status | When | Client action |
+| --- | --- | --- |
+| 1008 | `unauthorized`, `revoked` | drop the token, pair again; never reconnect automatically |
+| 1008 | `unsupported_protocol`, `unsupported_format`, `bad_hello` | a client bug or version mismatch; do not reconnect, show it |
+| 1008 | `replaced` | another connection of this device took over; do not reconnect in a loop |
+| 1008 | `busy`, `hello_timeout`, `internal` | reconnect with backoff |
+| 1009 | a message over the read limit | do not resend that message (see above) |
+| 1001 | the server shuts down, or the client stopped answering pings | reconnect with backoff |
+| 1011 | a server-side write or push failure | reconnect with backoff |
+| 1006 | the connection dropped without a close | reconnect with backoff |
 
 ### hello (client → server)
 
@@ -68,7 +87,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 
 The client may send all of these without waiting for a reply.
 
-- **`jobId`** is chosen by the client and must be a **random UUID** in canonical form (`8-4-4-4-12` hex digits, either case); anything else gets `error{bad_message}`. The server never changes it: every message and frame echoes it byte for byte. The client keeps, for each job it submitted, `jobId → (bookId, model app name, voice)` and the full text until `job.accepted`, so it can name the cache folder and re-upload after a reconnect.
+- **`jobId`** is chosen by the client and must be a **random UUID** in canonical form (`8-4-4-4-12` hex digits, either case); anything else gets `error{bad_message}` **without** a `jobId` field, so the client validates ids before sending. The server never changes it: every message and frame echoes it byte for byte. The client keeps, for each job it submitted, `jobId → (bookId, model app name, voice)` and the full text until `job.accepted`, so it can name the cache folder and re-upload after a reconnect.
 - **`model`** is a model `id` from `welcome.models`, or its `app` name (`kokoro`, `piper`) when exactly one loaded model has it. If the model is not loaded the reply is `error{unknown_model}`, and if the voice does not exist the reply is `error{unknown_voice}`. In both cases the job is not created.
 - **`priority`** is `now`, `soon` or `prepare` (the default).
 - **`chapterCount`** must be at least 1. Each `job.chapter` needs `0 ≤ chapter < chapterCount`. A chapter that is never sent counts as empty.
@@ -79,7 +98,8 @@ The client may send all of these without waiting for a reply.
   - A job may have at most `maxJobSentences` sentences in total.
   - A violation gets `error{invalid_job}`, and the whole job is cancelled, which deletes its text. The error names only the chapter and idx, never the text.
 - **Limit on active jobs.** A device may have at most `maxActiveJobs` jobs that are `open` or `queued`. One more gets `error{too_many_jobs}`.
-- **Limit on new jobs.** A device may create at most `maxJobsPerHour` jobs per hour, cancelled ones included. One more gets `error{rate_limited}`; the client retries later. A `job.open` for a job that already exists is not counted.
+- **Limit on new jobs.** A device may create at most `maxJobsPerHour` jobs per hour, cancelled ones included. One more gets `error{rate_limited}`. The window slides, so a slot frees when the oldest job of the past hour ages out: the client retries later, at most an hour later. A `job.open` for a job that already exists is not counted.
+- **A refused `job.open`** (`bad_message`, `unknown_model`, `unknown_voice`, `too_many_jobs`, `rate_limited`) creates nothing. Every `job.chapter` and `job.close` the client already pipelined for that `jobId` then gets `error{not_found}`; the client ignores those. It may submit the whole job again later with the same `jobId`.
 
 ### Idempotency
 
@@ -199,7 +219,7 @@ Send it only after **every** file of the chapter is safely stored. Every pushed 
 | `replaced` | yes | the same device connected again |
 | `busy` | yes | too many connections |
 | `revoked` | yes | the device was removed (`abook-voice device remove`); its token no longer works, so the phone pairs again |
-| `internal` | no | a server-side failure (database); retry later |
+| `internal` | during `hello` only | a server-side failure (database); retry later. During `hello` (the token could not be checked) it closes the connection; afterwards it does not |
 | `unknown_model` | no | the model is not loaded |
 | `unknown_voice` | no | the model has no such voice |
 | `too_many_jobs` | no | `maxActiveJobs` reached |
@@ -216,11 +236,11 @@ Every route except `/healthz` and `POST /v1/pair` needs `Authorization: Bearer <
 
 | Route | Result |
 | --- | --- |
-| `GET /healthz` | `{"status":"ok"}`, or 503 with failing checks |
+| `GET /healthz` | `{"status":"ok","version","checks":{"<name>":"ok"},"time"}`, or 503 with `"status":"degraded"` and `"error"` for each failing check (the details are only logged) |
 | `POST /v1/pair` | exchanges a pairing code for a device token; see "Pairing" |
 | `GET /v1/models` | `{"models":[…]}`, as in `welcome.models` |
 | `POST /v1/synthesize` | body `{"model","voice","text","lang"}`, returns `audio/wav` (PCM16 mono at the model's rate); the text follows the sentence rules above |
-| `GET /v1/jobs` | `{"jobs":[{"jobId","bookId","model","voice","status","done","total","chapters":{"pending":n,"ready":n,…}}]}` for the caller's device |
+| `GET /v1/jobs` | `{"jobs":[{"jobId","bookId","model","voice","status","done","total","chapters":{"pending":n,"ready":n,…}}]}` for the caller's device. `status` is `open`, `queued`, `done` or `cancelled` (cancelled jobs stay listed until the retention purge). The `chapters` keys are chapter statuses: `pending`, `synth`, `ready`, `delivered`, `failed`; a status with no chapter is omitted |
 
 Errors are `{"error":"<code>"}`: 401 `unauthorized`; 403 `forbidden` and 429 `rate_limited` (see below); 400 `bad_message`, `invalid_text` or `empty_text`; 404 `unknown_model` or `unknown_voice`; 413 `too_large` (the body is capped at 64 KiB); 500 `engine` or `audio`; 503 `timeout`, `internal` or `no_database` (the server runs without a database). The `/v1/synthesize` audio is normalized like queued audio and never cached.
 
@@ -230,13 +250,15 @@ Errors are `{"error":"<code>"}`: 401 `unauthorized`; 403 `forbidden` and 429 `ra
    ```
    abook://voice-server?host=192.168.1.10&port=7878&code=042137
    ```
-   `host` is the PC's LAN IP (`HOST_LAN_IP`), `port` the published port. The code is stored only as a hash.
+   `host` is the PC's LAN IP (`HOST_LAN_IP`), a percent-encoded IP literal: IPv4, or IPv6 without brackets (`fd00%3A%3A1`), which the client brackets when it builds a URL. `port` is the published port. `code` keeps its leading zeros, so the client treats it as a string. Parameters may come in any order. The code is stored only as a hash.
+
+   The deep link can be fired by any web page, so the phone shows the host and asks the user to confirm before pairing, refuses a host that is not a private address, and never logs the link (it holds the code).
 2. The phone scans the QR code (or the user types host, port and code) and sends:
    ```json
    POST /v1/pair
    {"code":"042137","name":"Pixel 7"}
    ```
-   `code` is exactly six ASCII digits; `name` is 1..100 characters and labels the device in `abook-voice device list`.
+   `code` is exactly six ASCII digits; `name` is 1..100 Unicode code points after trimming whitespace, valid UTF-8 without NUL, and labels the device in `abook-voice device list`.
 3. The server answers once:
    ```json
    {"token":"<base64url>","deviceId":"<uuid>","server":"abook-voice/0.7.0","protocol":1}
@@ -256,5 +278,6 @@ These apply to every request, `/v1/ws` upgrades included, before authentication:
 
 - **Private addresses only.** A client whose TCP peer address is not loopback, RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), link-local or IPv6 unique local (`fc00::/7`) gets 403 `forbidden`, on every route including `/healthz`. `X-Forwarded-For` is ignored. The operator can turn the check off with `server.allowPublicClients`.
 - **Rate limit per client IP.** `/v1/*` requests and `/v1/ws` upgrades share one token bucket per IP: `limits.ipBurst` (20) at once, refilled at `limits.ipRate` (1) per second. Over it, the answer is 429 `rate_limited` with `Retry-After` in seconds. `/healthz` is not limited.
-- Behind Docker Desktop's NAT every client may reach the server from the same address, so these limits are sized for a single phone. The device token is the real guard.
+- **A valid token passes an empty bucket.** When a client's bucket is empty, a request whose `Authorization: Bearer` token is valid is served anyway (only then is the token looked up). Behind Docker Desktop's NAT every client may reach the server from the same address and share one bucket; this keeps an unauthenticated host from starving a paired device. `POST /v1/pair` has no token, so a hostile host can still delay pairing.
+- IPv6 clients are limited per `/64`.
 

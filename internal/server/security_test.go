@@ -153,3 +153,34 @@ func TestJobsPerHourAreCapped(t *testing.T) {
 	c.send(protocol.JobOpen{JobID: job1, BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 1})
 	c.expectError(protocol.CodeNotFound) // cancelled
 }
+
+// Behind Docker's NAT an unauthenticated LAN host shares the phone's IP
+// bucket; a valid token on the upgrade still gets the phone through.
+func TestValidTokenPassesTheSharedIPLimit(t *testing.T) {
+	e := newHubEnv(t)
+	_, tok := e.device(t, "phone")
+	srv := httptest.NewServer(NewHandler(Options{Version: "t", Hub: e.hub, IPLimiter: ratelimit.New(0.001, 1, nil)}))
+	defer srv.Close()
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/ws"
+	dialStatus(t, url) // the attacker empties the bucket
+	if got := dialStatus(t, url); got != http.StatusTooManyRequests {
+		t.Fatalf("anonymous: %d", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws, res, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + tok}}})
+	if res != nil && res.Body != nil {
+		_ = res.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("with a valid token: %v", err)
+	}
+	_ = ws.CloseNow()
+	_, res, err = websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer nope"}}})
+	if res != nil && res.Body != nil {
+		_ = res.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("a wrong token passed the limit")
+	}
+}

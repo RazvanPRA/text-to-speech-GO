@@ -130,3 +130,32 @@ func TestPair(t *testing.T) {
 		t.Fatalf("reuse: %v", err)
 	}
 }
+
+// removedMidway finds the device, then reports it gone on TouchDevice, as
+// when `device remove` commits between the two queries.
+type removedMidway struct{ store.DeviceStore }
+
+func (removedMidway) TouchDevice(context.Context, string) error { return store.ErrNotFound }
+
+func TestAuthenticateDeviceRemovedMidway(t *testing.T) {
+	ctx := context.Background()
+	st := memstore.New(nil)
+	tok, hash, _ := NewToken()
+	if _, err := st.CreateDevice(ctx, "phone", hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Authenticate(ctx, removedMidway{st}, tok); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("got %v, want unauthorized (not a retryable error)", err)
+	}
+}
+
+func TestCleanNameRejectsControlCharacters(t *testing.T) {
+	for _, bad := range []string{"a\x1b[2Jb", "a\tb", "evil\u202etxt", "a\u0085b"} {
+		if _, err := CleanName(bad); !errors.Is(err, ErrBadName) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if n, err := CleanName("Pixel 7 · Răzvan"); err != nil || n != "Pixel 7 · Răzvan" {
+		t.Fatalf("%q %v", n, err)
+	}
+}

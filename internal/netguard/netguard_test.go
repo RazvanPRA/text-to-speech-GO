@@ -91,3 +91,39 @@ func TestMiddlewareRateLimitsPerIP(t *testing.T) {
 		t.Fatalf("healthz is not limited: %d", w.Code)
 	}
 }
+
+func TestKeyGroupsIPv6By64(t *testing.T) {
+	a := Key(netip.MustParseAddr("fd12:3456:789a:1::1"))
+	b := Key(netip.MustParseAddr("fd12:3456:789a:1:ffff::2"))
+	c := Key(netip.MustParseAddr("fd12:3456:789a:2::1"))
+	z := Key(netip.MustParseAddr("fe80::1%eth0"))
+	if a != b || a == c || z != "fe80::/64" {
+		t.Fatalf("keys %q %q %q %q", a, b, c, z)
+	}
+	if Key(netip.MustParseAddr("192.168.1.5")) != "192.168.1.5" {
+		t.Fatal("IPv4 key")
+	}
+}
+
+func TestTrustedPassesAnEmptyBucket(t *testing.T) {
+	now := time.Unix(1000, 0)
+	asked := 0
+	h := Middleware(okHandler, Options{
+		Limiter: ratelimit.New(1, 1, func() time.Time { return now }),
+		Trusted: func(r *http.Request) bool { asked++; return r.Header.Get("Authorization") == "Bearer good" },
+	})
+	if w := serve(h, "192.168.1.5:1", "/v1/ws"); w.Code != http.StatusNoContent || asked != 0 {
+		t.Fatalf("first: %d, trusted asked %d times", w.Code, asked)
+	}
+	if w := serve(h, "192.168.1.5:1", "/v1/ws"); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("untrusted over the burst: %d", w.Code)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/v1/ws", nil)
+	r.RemoteAddr = "192.168.1.5:1"
+	r.Header.Set("Authorization", "Bearer good")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("trusted over the burst: %d", w.Code)
+	}
+}

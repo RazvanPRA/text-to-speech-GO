@@ -82,12 +82,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		http.Error(w, "shutting down", http.StatusServiceUnavailable)
+		fail(w, http.StatusServiceUnavailable, "shutting_down")
 		return
 	}
 	if h.pending >= h.maxPending() {
 		h.mu.Unlock()
-		http.Error(w, "busy", http.StatusServiceUnavailable)
+		fail(w, http.StatusServiceUnavailable, protocol.CodeBusy)
 		return
 	}
 	h.pending++

@@ -233,14 +233,24 @@ func checkEncoder(ctx context.Context, e audio.Encoder, f audio.Format) error {
 // listener before closing its connection (a pgx conn is not shared).
 func watchDevices(ctx context.Context, pool *pgxpool.Pool, hub *server.Hub, log *slog.Logger) (stop func()) {
 	l := &db.Listener{Pool: pool, Channel: db.DevicesChannel, Log: log}
-	if err := l.Connect(ctx); err != nil {
-		log.Warn("device listener unavailable; revocations wait for the sweep", "err", err)
-		return func() {}
-	}
 	lctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		// Until the first connect succeeds, revocations wait for the sweep.
+		for backoff := 500 * time.Millisecond; ; backoff = min(backoff*2, 30*time.Second) {
+			err := l.Connect(lctx)
+			if err == nil {
+				break
+			}
+			log.Warn("device listener unavailable, retrying; revocations wait for the sweep", "in", backoff, "err", err)
+			select {
+			case <-lctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+		}
+		hub.RecheckDevices(lctx) // removals while it was not listening
 		if err := l.Run(lctx, func() { hub.RecheckDevices(lctx) }); err != nil {
 			log.Warn("device listener stopped", "err", err)
 		}

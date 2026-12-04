@@ -53,6 +53,11 @@ type Options struct {
 	Limiter     *ratelimit.Limiter // nil: no rate limit
 	// Limited reports whether a path is rate-limited; nil limits every path.
 	Limited func(path string) bool
+	// Trusted, if set, is asked only when a client's bucket is empty: a
+	// request it accepts (one carrying a valid device token) passes anyway.
+	// Behind Docker's NAT every client shares one bucket, so without this an
+	// unauthenticated LAN host could starve the paired phone.
+	Trusted func(r *http.Request) bool
 	Log     *slog.Logger
 }
 
@@ -67,12 +72,12 @@ func Middleware(next http.Handler, o Options) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		addr, ok := ClientAddr(r)
 		if !ok || (!o.AllowPublic && !Allowed(addr)) {
-			log.Warn("refused non-private client", "remote", r.RemoteAddr, "path", r.URL.Path)
+			log.Debug("refused non-private client", "remote", r.RemoteAddr, "path", r.URL.Path) // Debug: unthrottled
 			fail(w, http.StatusForbidden, CodeForbidden)
 			return
 		}
 		if o.Limiter != nil && (o.Limited == nil || o.Limited(r.URL.Path)) {
-			if ok, wait := o.Limiter.Allow(addr.String()); !ok {
+			if ok, wait := o.Limiter.Allow(Key(addr)); !ok && (o.Trusted == nil || !o.Trusted(r)) {
 				secs := int(math.Ceil(wait.Seconds()))
 				w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
 				log.Debug("rate limited", "remote", addr.String(), "path", r.URL.Path)
@@ -82,6 +87,15 @@ func Middleware(next http.Handler, o Options) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// Key is the rate-limit key of an address: the address itself for IPv4,
+// its /64 for IPv6, where one host can pick any address in its prefix.
+func Key(a netip.Addr) string {
+	if a.Is6() {
+		return netip.PrefixFrom(a.WithZone(""), 64).Masked().String()
+	}
+	return a.String()
 }
 
 // UnderV1 limits /v1/ paths only (not /healthz).

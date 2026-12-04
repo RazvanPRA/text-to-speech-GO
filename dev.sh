@@ -11,7 +11,10 @@ cmd="${1:-help}"
 shift || true
 
 case "$cmd" in
-  up)     compose up -d --build "$@" ;;
+  up)     if grep -qsF 'PUBLISH_ADDR=0.0.0.0' .env; then
+            echo "warning: PUBLISH_ADDR=0.0.0.0 publishes 7878 on every interface; set it to HOST_LAN_IP (docs/security.md)" >&2
+          fi
+          compose up -d --build "$@" ;;
   down)   compose down "$@" ;;
   logs)   compose logs -f --tail=200 "${@:-server}" ;;
   ps)     compose ps ;;

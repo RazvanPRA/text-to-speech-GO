@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store"
@@ -62,6 +63,9 @@ func Authenticate(ctx context.Context, devices store.DeviceStore, token string) 
 		return store.Device{}, ErrUnauthorized
 	}
 	if err := devices.TouchDevice(ctx, d.ID); err != nil {
+		if errors.Is(err, store.ErrNotFound) { // removed since the lookup
+			return store.Device{}, ErrUnauthorized
+		}
 		return store.Device{}, err
 	}
 	return d, nil
@@ -116,6 +120,13 @@ func CleanName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > MaxDeviceName || !store.ValidText(name) {
 		return "", ErrBadName
+	}
+	// The name is printed in the owner's terminal (pair, device list):
+	// no control characters (escape sequences) and no bidi overrides.
+	for _, r := range name {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return "", ErrBadName
+		}
 	}
 	return name, nil
 }

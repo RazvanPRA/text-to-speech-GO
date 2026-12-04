@@ -58,16 +58,24 @@ say "pairing: code from 'pair -json', token from POST /v1/pair"
 # Only the code matters here; the host only goes into the QR code's URI.
 code=$(compose exec -T server abook-voice pair -host 10.0.0.2 -json | sed -n 's/.*"code":"\([0-9]\{6\}\)".*/\1/p')
 [ -n "$code" ] || { echo "no pairing code" >&2; exit 1; }
-pair_body() { printf '{"code":"%s","name":"%s"}' "$code" "$1"; }
-paired=$(curl -fsS -X POST http://127.0.0.1:7878/v1/pair -H 'Content-Type: application/json' -d "$(pair_body "e2e $stamp")")
+# Secrets go to curl through files (umask 077), never on a command line (ps).
+device_id=""
+cleanup() {
+  [ -z "$device_id" ] || compose exec -T server abook-voice device remove "$device_id" >/dev/null 2>&1 || true
+  rm -f "$work/token" "$work/pair.json" "$work/auth.hdr"
+}
+trap cleanup EXIT
+pair_body() { (umask 077; printf '{"code":"%s","name":"%s"}' "$code" "$1" > "$work/pair.json"); }
+pair_body "e2e $stamp"
+paired=$(curl -fsS -X POST http://127.0.0.1:7878/v1/pair -H 'Content-Type: application/json' -d @"$work/pair.json")
 token=$(printf '%s' "$paired" | sed -n 's/.*"token":"\([A-Za-z0-9_-]*\)".*/\1/p')
 device_id=$(printf '%s' "$paired" | sed -n 's/.*"deviceId":"\([^"]*\)".*/\1/p')
 [ -n "$token" ] && [ -n "$device_id" ] || { echo "pairing failed" >&2; exit 1; }
-again=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:7878/v1/pair -H 'Content-Type: application/json' -d "$(pair_body again)")
+pair_body again
+again=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:7878/v1/pair -H 'Content-Type: application/json' -d @"$work/pair.json")
 [ "$again" = 401 ] || { echo "FAIL: reusing the pairing code got HTTP $again, want 401" >&2; exit 1; }
-# The client reads the token from a file: not on a command line (ps), not in the env.
-(umask 077; printf '%s\n' "$token" > "$work/token")
-trap 'rm -f "$work/token"' EXIT
+# The client reads the token from a file: not on a command line, not in the env.
+(umask 077; printf '%s\n' "$token" > "$work/token"; printf 'Authorization: Bearer %s\n' "$token" > "$work/auth.hdr")
 
 run_client() { # $1: container name, $2: log file
   MSYS_NO_PATHCONV=1 compose run --rm -T --no-deps --name "$1" \
@@ -112,14 +120,15 @@ sql="SELECT (SELECT count(*) FROM chapters WHERE job_id='$job_id' AND status<>'d
 read -r undelivered with_text < <(compose exec -T postgres sh -c "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -tA -c \"$sql\"")
 [ "$undelivered" -eq 0 ] || { echo "FAIL: $undelivered chapters not delivered" >&2; exit 1; }
 [ "$with_text" -eq 0 ] || { echo "FAIL: $with_text sentences still hold text" >&2; exit 1; }
-if compose logs server 2>&1 | grep -q -e "lazy dog" -e "$token"; then
+if compose logs server 2>&1 | grep -q -F -e "lazy dog" -f "$work/token"; then
   echo "FAIL: server logs contain sentence text or the token" >&2
   exit 1
 fi
 
 say "revocation: device remove, then the token is refused"
 compose exec -T server abook-voice device remove "$device_id" >/dev/null
-status=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" http://127.0.0.1:7878/v1/models)
+device_id=""
+status=$(curl -s -o /dev/null -w '%{http_code}' -H @"$work/auth.hdr" http://127.0.0.1:7878/v1/models)
 [ "$status" = 401 ] || { echo "FAIL: the removed device's token got HTTP $status, want 401" >&2; exit 1; }
 echo "PASS: $files files, every chapter delivered, no text left (job $job_id)"
 echo "      the stack still runs with the fake engine: ./dev.sh up to restore your .env settings"

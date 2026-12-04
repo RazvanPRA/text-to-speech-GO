@@ -152,9 +152,12 @@ func TestDecodeIgnoresUnknownFields(t *testing.T) {
 	}
 }
 
+// Real job ids are UUIDs (36 bytes), so the golden frame carries one.
+const frameJobID = "8c1f6a52-0d7e-4b8e-9a51-3c2b1e0f4d6a"
+
 func sampleFrame() Frame {
 	return Frame{
-		JobID: "job-1", Chapter: 3, Idx: 17,
+		JobID: frameJobID, Chapter: 3, Idx: 17,
 		TextSHA1:   store.TextSHA1("The first sentence."),
 		DurationMs: 1234, Rate: 24000, Format: FormatAAC,
 		Data: []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p'},
@@ -176,13 +179,14 @@ func TestGoldenFrame(t *testing.T) {
 		t.Fatalf("round trip:\n got %#v\nwant %#v", back, f)
 	}
 	// Spot-check the layout so a golden rewrite cannot hide an endianness flip.
-	if string(b[:4]) != "ABK2" || b[4] != 5 || string(b[5:10]) != "job-1" {
-		t.Fatalf("header: % x", b[:10])
+	const n = len(frameJobID) // 36
+	if string(b[:4]) != "ABK2" || int(b[4]) != n || string(b[5:5+n]) != frameJobID {
+		t.Fatalf("header: % x", b[:5+n])
 	}
-	if b[10] != 3 || b[11] != 0 || b[14] != 17 {
-		t.Fatalf("chapter/idx not little-endian: % x", b[10:18])
+	if c := b[5+n:]; c[0] != 3 || c[1] != 0 || c[4] != 17 {
+		t.Fatalf("chapter/idx not little-endian: % x", c[:8])
 	}
-	if len(b) != 46+5+8 {
+	if len(b) != 46+n+8 {
 		t.Fatalf("len %d", len(b))
 	}
 }
@@ -206,7 +210,7 @@ func TestDecodeFrameErrors(t *testing.T) {
 		{"truncated header", good[:20], ErrFrameShort},
 		{"missing data", good[:len(good)-1], ErrFrameLength},
 		{"extra data", append(append([]byte(nil), good...), 0), ErrFrameLength},
-		{"format", bad(func(b []byte) []byte { b[5+5+36] = 9; return b }), ErrFrameFormat},
+		{"format", bad(func(b []byte) []byte { b[5+len(frameJobID)+36] = 9; return b }), ErrFrameFormat},
 	}
 	for _, c := range cases {
 		if _, err := DecodeFrame(c.in); !errors.Is(err, c.want) {

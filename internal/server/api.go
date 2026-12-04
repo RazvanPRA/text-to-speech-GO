@@ -90,6 +90,17 @@ func registerAPI(mux *http.ServeMux, o *APIOptions) {
 	}
 }
 
+// bearerValid reports whether r carries a valid device token. netguard asks
+// it only when the client's IP bucket is empty.
+func bearerValid(st store.DeviceStore, r *http.Request) bool {
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || st == nil {
+		return false
+	}
+	_, err := auth.Authenticate(r.Context(), st, strings.TrimSpace(tok))
+	return err == nil
+}
+
 // authenticated checks "Authorization: Bearer <token>" like hello does.
 func (o *APIOptions) authenticated(h func(*APIOptions, store.Device, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +130,7 @@ func (o *APIOptions) authenticated(h func(*APIOptions, store.Device, http.Respon
 func (o *APIOptions) pair(w http.ResponseWriter, r *http.Request) {
 	if o.PairLimiter != nil {
 		addr, _ := netguard.ClientAddr(r)
-		if ok, wait := o.PairLimiter.Allow(addr.String()); !ok {
+		if ok, wait := o.PairLimiter.Allow(netguard.Key(addr)); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(max(int(math.Ceil(wait.Seconds())), 1)))
 			fail(w, http.StatusTooManyRequests, protocol.CodeRateLimited)
 			return

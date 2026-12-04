@@ -113,7 +113,7 @@ func (l *Listener) Run(ctx context.Context, wake func()) error {
 				wake()
 				continue
 			}
-			l.logWarn("queue listener lost its connection", err)
+			l.logWarn("listener lost its connection", err)
 			l.Close()
 			l.setLock(false)
 		}
@@ -130,7 +130,7 @@ func (l *Listener) Run(ctx context.Context, wake func()) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			l.logWarn("queue listener reconnect failed", err)
+			l.logWarn("listener reconnect failed", err)
 			continue
 		}
 		l.setLock(true)
@@ -159,7 +159,7 @@ func (l *Listener) setLock(held bool) {
 
 func (l *Listener) logWarn(msg string, err error) {
 	if l.Log != nil {
-		l.Log.Warn(msg, "err", err)
+		l.Log.Warn(msg, "channel", l.Channel, "err", err)
 	}
 }
 

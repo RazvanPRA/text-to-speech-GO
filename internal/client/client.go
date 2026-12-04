@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -138,7 +139,12 @@ type runner struct {
 // session runs one connection. It reports done when the job is delivered.
 func (r *runner) session(ctx context.Context) (bool, error) {
 	r.progressed = false
-	ws, res, err := websocket.Dial(ctx, r.o.URL, &websocket.DialOptions{CompressionMode: websocket.CompressionDisabled})
+	// The token also goes on the upgrade, so the server's shared per-IP
+	// limit never refuses this device (docs/protocol.md); hello carries it too.
+	ws, res, err := websocket.Dial(ctx, r.o.URL, &websocket.DialOptions{
+		CompressionMode: websocket.CompressionDisabled,
+		HTTPHeader:      http.Header{"Authorization": {"Bearer " + r.o.Token}},
+	})
 	if res != nil && res.Body != nil {
 		_ = res.Body.Close()
 	}

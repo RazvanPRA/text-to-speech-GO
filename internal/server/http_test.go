@@ -60,7 +60,7 @@ func TestHealthzOK(t *testing.T) {
 
 func TestHealthzDegraded(t *testing.T) {
 	code, res := get(t, NewHandler(Options{Checks: []Health{check{name: "db", err: errors.New("down")}}}))
-	if code != http.StatusServiceUnavailable || res.Status != "degraded" || res.Checks["db"] != "down" {
+	if code != http.StatusServiceUnavailable || res.Status != "degraded" || res.Checks["db"] != "error" {
 		t.Fatalf("got %d %+v", code, res)
 	}
 }
