@@ -23,7 +23,8 @@ import (
 func runClient(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("client", flag.ContinueOnError)
 	url := fs.String("url", "ws://127.0.0.1:7878/v1/ws", "server WebSocket URL")
-	token := fs.String("token", "", "device token from `abook-voice device add`; prefer the ABV_TOKEN env var (a flag shows in ps)")
+	tokenFile := fs.String("token-file", "", "file holding the device token (preferred)")
+	token := fs.String("token", "", "device token; visible in ps, so prefer -token-file or the ABV_TOKEN env var")
 	file := fs.String("f", "", "book text file")
 	outDir := fs.String("o", "out", "output folder")
 	bookID := fs.String("book-id", "", "book id (default: the file name)")
@@ -35,11 +36,12 @@ func runClient(ctx context.Context, args []string, out io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *token == "" {
-		*token = os.Getenv("ABV_TOKEN")
+	tok, err := resolveToken(*tokenFile, os.Getenv("ABV_TOKEN"), *token, os.Stderr)
+	if err != nil {
+		return err
 	}
-	if *file == "" || *token == "" {
-		return errors.New("usage: client -f book.txt -token <token> [-url ws://host:7878/v1/ws] [-o out] [-m kokoro] [-v voice]")
+	if *file == "" || tok == "" {
+		return errors.New("usage: client -f book.txt (-token-file f | ABV_TOKEN=… | -token t) [-url ws://host:7878/v1/ws] [-o out] [-m kokoro] [-v voice]")
 	}
 	lim := config.Default().Limits
 	chapters, err := client.ReadBook(*file, lim.MaxSentenceChars, lim.MaxJobSentences)
@@ -60,7 +62,7 @@ func runClient(ctx context.Context, args []string, out io.Writer) error {
 	}
 	start := time.Now()
 	res, err := client.Run(ctx, client.Options{
-		URL: *url, Token: *token, BookID: *bookID, Model: *model, Voice: *voice, Lang: *lang, Priority: *prio,
+		URL: *url, Token: tok, BookID: *bookID, Model: *model, Voice: *voice, Lang: *lang, Priority: *prio,
 		Chapters: chapters, OutDir: *outDir, Log: logging.New(os.Stderr, "warn"), Status: out,
 	})
 	if err != nil {
@@ -69,4 +71,27 @@ func runClient(ctx context.Context, args []string, out io.Writer) error {
 	_, err = fmt.Fprintf(out, "done: job %s, %d chapters in %s, %d files written, %d sentence errors, %d reconnects (%s)\n",
 		res.JobID, res.Chapters, res.Dir, res.Frames, res.Errors, res.Reconnect, time.Since(start).Round(time.Millisecond))
 	return err
+}
+
+// resolveToken picks the device token: -token-file first, then ABV_TOKEN,
+// then -token, which warns because a flag shows in the process list.
+func resolveToken(file, env, flagValue string, warn io.Writer) (string, error) {
+	if file != "" {
+		b, err := os.ReadFile(file) //nolint:gosec // operator-supplied path
+		if err != nil {
+			return "", fmt.Errorf("token file: %w", err)
+		}
+		tok := strings.TrimSpace(string(b))
+		if tok == "" {
+			return "", errors.New("token file is empty")
+		}
+		return tok, nil
+	}
+	if env != "" {
+		return env, nil
+	}
+	if flagValue != "" {
+		fmt.Fprintln(warn, "warning: -token is visible to other users in ps; prefer -token-file or ABV_TOKEN")
+	}
+	return flagValue, nil
 }

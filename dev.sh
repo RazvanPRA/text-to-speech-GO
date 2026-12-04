@@ -42,6 +42,8 @@ case "$cmd" in
           mkdir -p out
           MSYS_NO_PATHCONV=1 compose run --rm --no-deps -e ABV_TOKEN -v "$(pwd -W 2>/dev/null || pwd)/out:/out" -w /out server client -url ws://server:7878/v1/ws "$@" ;;
   health) curl -fsS "http://127.0.0.1:7878/healthz"; echo ;;
+  firewall) # Windows only, from an elevated shell: inbound rule for the Private profile (-Remove to undo)
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(pwd -W 2>/dev/null || pwd)/scripts/firewall.ps1" "$@" ;;
   help|*)
     cat <<'EOF'
 usage: ./dev.sh <command>
@@ -55,7 +57,9 @@ usage: ./dev.sh <command>
   say [-m kokoro] [-v af_heart] -f f.txt | -- "text"  synthesize to ./out/ (WAV; put book text in a file in ./out)
   pair [-host ip] [-json]                        one-time pairing code + QR for the phone (stack must be up)
   device add <name> | list | remove <id>         device tokens for dev/CLI; remove disconnects the device
+  firewall [-Port 7878] [-Remove]                Windows Firewall rule, Private profile only (elevated shell)
   client -f book.txt [-m kokoro] (ABV_TOKEN=..)  reference client: submit ./out/book.txt, audio in ./out/<book>/
+                                                 (or -token-file /out/<file>: the token stays out of ps and the env)
 EOF
     ;;
 esac
