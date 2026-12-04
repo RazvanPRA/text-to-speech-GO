@@ -44,6 +44,7 @@ func Run(t *testing.T, newStore Factory) {
 		{"ActivityBumpsUpdatedAt", testActivityBumps},
 	}
 	cases = append(cases, queueCases...)
+	cases = append(cases, deliveryCases...)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			s := newStore(t)

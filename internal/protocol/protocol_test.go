@@ -22,7 +22,7 @@ var samples = []Message{
 	Welcome{
 		Server: "abook-voice/0.6.0", Protocol: 1, Format: "aac", ChaptersInFlight: 2,
 		Limits: Limits{MaxSentenceChars: 400, MaxJobSentences: 30000, MaxActiveJobs: 4, MaxMessageBytes: 16 << 20},
-		Models: []Model{{ID: "kokoro-v1_0-int8", Kind: "kokoro", Voices: []Voice{
+		Models: []Model{{ID: "kokoro-v1_0-int8", Kind: "kokoro", App: "kokoro", Voices: []Voice{
 			{Key: "af_heart", Name: "Kokoro · Heart", Languages: []string{"en-US"}, SampleRate: 24000},
 		}}},
 		Jobs: []JobState{{

@@ -59,8 +59,10 @@ UPDATE chapters SET status = 'ready', ready_at = now()
 WHERE job_id = $1 AND idx = $2 AND status IN ('pending', 'synth');
 
 -- name: MarkChapterDelivered :execrows
-UPDATE chapters SET status = 'delivered', delivered_at = now()
-WHERE job_id = $1 AND idx = $2 AND status = 'ready';
+-- The ack of a settled chapter. A failed chapter keeps its status.
+UPDATE chapters
+SET status = CASE WHEN status = 'ready' THEN 'delivered' ELSE status END, delivered_at = now()
+WHERE job_id = $1 AND idx = $2 AND status IN ('ready', 'failed') AND delivered_at IS NULL;
 
 -- name: PurgeChapterText :exec
 UPDATE sentences SET text = NULL
@@ -91,3 +93,20 @@ UPDATE jobs SET done = done + 1, updated_at = now() WHERE id = $1;
 
 -- name: FinishJob :execrows
 UPDATE jobs SET status = 'done', updated_at = now() WHERE id = $1 AND status = 'queued';
+
+-- name: ChapterAudio :many
+-- What the hub pushes: every sentence of a chapter with its audio reference.
+SELECT idx, text_sha1, status, error_code, cache_key, duration_ms FROM sentences
+WHERE job_id = $1 AND chapter = $2 ORDER BY idx;
+
+-- name: UndeliveredChapters :many
+-- Settled chapters the device has not acked, in the order they settled.
+-- Cancelled jobs push nothing more.
+SELECT c.job_id, c.idx, c.status, c.sentence_count
+FROM chapters c JOIN jobs j ON j.id = c.job_id
+WHERE j.device_id = $1 AND j.status IN ('queued', 'done')
+  AND c.status IN ('ready', 'failed') AND c.delivered_at IS NULL
+ORDER BY c.ready_at, c.job_id, c.idx;
+
+-- name: CountActiveJobs :one
+SELECT count(*)::integer FROM jobs WHERE device_id = $1 AND status IN ('open', 'queued');

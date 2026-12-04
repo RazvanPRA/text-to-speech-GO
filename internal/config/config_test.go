@@ -170,3 +170,38 @@ func TestQueueDefaultsEnvAndValidation(t *testing.T) {
 		t.Fatal("maxAttempts 0 accepted")
 	}
 }
+
+func TestServerAndJobLimitsDefaultsAndEnv(t *testing.T) {
+	t.Setenv("ABV_MAX_ACTIVE_JOBS", "2")
+	t.Setenv("ABV_HELLO_TIMEOUT", "2s")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Limits.MaxActiveJobs != 2 || cfg.Server.HelloTimeout != 2*time.Second ||
+		cfg.Limits.MaxMessageBytes != 16<<20 || cfg.Server.PingInterval != 30*time.Second ||
+		cfg.Server.ProgressEvery != 500*time.Millisecond || cfg.Server.SweepEvery != 5*time.Second {
+		t.Fatalf("got %+v %+v", cfg.Limits, cfg.Server)
+	}
+	bad := Default()
+	bad.Server.SweepEvery = 0
+	if bad.Validate() == nil {
+		t.Fatal("zero sweepEvery accepted")
+	}
+	bad = Default()
+	bad.Limits.MaxActiveJobs = 0
+	if bad.Validate() == nil {
+		t.Fatal("zero maxActiveJobs accepted")
+	}
+}
+
+func TestExampleConfigLoads(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "configs", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Default()
+	if cfg.Server != want.Server || cfg.Limits != want.Limits {
+		t.Fatalf("example drifted from defaults: %+v %+v", cfg.Server, cfg.Limits)
+	}
+}

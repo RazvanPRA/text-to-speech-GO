@@ -25,6 +25,7 @@ type sentence struct {
 	hasText   bool
 	status    string
 	cacheKey  *[32]byte
+	duration  int
 	attempts  int
 	errorCode string
 	notBefore time.Time // zero: claimable now
@@ -313,6 +314,75 @@ func (s *Store) ChapterSentences(_ context.Context, jobID string, chapter int) (
 	return out, nil
 }
 
+// ChapterAudio implements store.JobStore.
+func (s *Store) ChapterAudio(_ context.Context, jobID string, chapter int) ([]store.SentenceAudio, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []store.SentenceAudio{}
+	for idx, se := range s.sentences[chapterKey{jobID, chapter}] {
+		sa := store.SentenceAudio{Idx: idx, TextSHA1: se.sha1, Status: se.status, ErrorCode: se.errorCode, DurationMs: se.duration}
+		if se.status == "done" && se.cacheKey != nil {
+			sa.CacheKey, sa.HasAudio = *se.cacheKey, true
+		}
+		out = append(out, sa)
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Idx < out[b].Idx })
+	return out, nil
+}
+
+// UndeliveredChapters implements store.JobStore.
+func (s *Store) UndeliveredChapters(_ context.Context, deviceID string) ([]store.ChapterRef, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	type row struct {
+		ref   store.ChapterRef
+		ready time.Time
+	}
+	var rows []row
+	for k, c := range s.chapters {
+		j := s.jobs[k.job]
+		if j.DeviceID != deviceID || (j.Status != store.JobQueued && j.Status != store.JobDone) {
+			continue
+		}
+		if (c.Status != store.ChapterReady && c.Status != store.ChapterFailed) || c.DeliveredAt != nil {
+			continue
+		}
+		var ready time.Time
+		if c.ReadyAt != nil {
+			ready = *c.ReadyAt
+		}
+		rows = append(rows, row{store.ChapterRef{JobID: k.job, Chapter: k.idx, Status: c.Status, SentenceCount: c.SentenceCount}, ready})
+	}
+	sort.Slice(rows, func(a, b int) bool {
+		x, y := rows[a], rows[b]
+		if !x.ready.Equal(y.ready) {
+			return x.ready.Before(y.ready)
+		}
+		if x.ref.JobID != y.ref.JobID {
+			return x.ref.JobID < y.ref.JobID
+		}
+		return x.ref.Chapter < y.ref.Chapter
+	})
+	out := make([]store.ChapterRef, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.ref)
+	}
+	return out, nil
+}
+
+// CountActiveJobs implements store.JobStore.
+func (s *Store) CountActiveJobs(_ context.Context, deviceID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, j := range s.jobs {
+		if j.DeviceID == deviceID && (j.Status == store.JobOpen || j.Status == store.JobQueued) {
+			n++
+		}
+	}
+	return n, nil
+}
+
 // MarkChapterReady implements store.JobStore.
 func (s *Store) MarkChapterReady(_ context.Context, jobID string, chapter int) (bool, error) {
 	s.mu.Lock()
@@ -335,11 +405,14 @@ func (s *Store) MarkChapterDelivered(_ context.Context, jobID string, chapter in
 	defer s.mu.Unlock()
 	k := chapterKey{jobID, chapter}
 	c, ok := s.chapters[k]
-	if !ok || c.Status != store.ChapterReady {
+	if !ok || (c.Status != store.ChapterReady && c.Status != store.ChapterFailed) || c.DeliveredAt != nil {
 		return false, nil
 	}
 	t := s.now()
-	c.Status, c.DeliveredAt = store.ChapterDelivered, &t
+	c.DeliveredAt = &t
+	if c.Status == store.ChapterReady {
+		c.Status = store.ChapterDelivered
+	}
 	s.chapters[k] = c
 	for _, se := range s.sentences[k] {
 		se.text, se.hasText = "", false
@@ -349,7 +422,7 @@ func (s *Store) MarkChapterDelivered(_ context.Context, jobID string, chapter in
 }
 
 // CompleteSentence implements store.JobStore.
-func (s *Store) CompleteSentence(_ context.Context, jobID string, chapter, idx int, cacheKey [32]byte, _ int) (bool, error) {
+func (s *Store) CompleteSentence(_ context.Context, jobID string, chapter, idx int, cacheKey [32]byte, durationMs int) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := chapterKey{jobID, chapter}
@@ -358,7 +431,7 @@ func (s *Store) CompleteSentence(_ context.Context, jobID string, chapter, idx i
 		return false, nil
 	}
 	key := cacheKey
-	se.status, se.cacheKey = "done", &key
+	se.status, se.cacheKey, se.duration = "done", &key, durationMs
 	c := s.chapters[k]
 	c.Done++
 	if c.Status == store.ChapterPending {
@@ -494,7 +567,8 @@ func (s *Store) PurgeText(context.Context) (int64, error) {
 	defer s.mu.Unlock()
 	var n int64
 	for k, m := range s.sentences {
-		purge := s.chapters[k].Status == store.ChapterDelivered || s.jobs[k.job].Status == store.JobCancelled
+		c := s.chapters[k]
+		purge := c.Status == store.ChapterDelivered || c.DeliveredAt != nil || s.jobs[k.job].Status == store.JobCancelled
 		if !purge {
 			continue
 		}
@@ -527,7 +601,8 @@ func (s *Store) DeleteJobsBefore(_ context.Context, t time.Time) (int64, error) 
 
 func (s *Store) hasUndeliveredLocked(jobID string) bool {
 	for k, c := range s.chapters {
-		if k.job == jobID && (c.Status == store.ChapterPending || c.Status == store.ChapterSynth || c.Status == store.ChapterReady) {
+		if k.job == jobID && (c.Status == store.ChapterPending || c.Status == store.ChapterSynth || c.Status == store.ChapterReady ||
+			(c.Status == store.ChapterFailed && c.DeliveredAt == nil)) {
 			return true
 		}
 	}

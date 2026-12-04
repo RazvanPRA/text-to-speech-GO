@@ -202,3 +202,51 @@ func TestCloseWakesWaitersWithoutLoading(t *testing.T) {
 		t.Fatalf("loaded %d instances during shutdown", c.loads.Load())
 	}
 }
+
+func TestLookupAndResolve(t *testing.T) {
+	r := engine.NewRegistry()
+	var c counters
+	k := spec("kokoro-v1_0-int8", 1, &c, 0)
+	k.App = "kokoro"
+	if err := r.Register(k); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Register(spec("other", 1, &c, 0)); err != nil {
+		t.Fatal(err)
+	}
+	first := k.Voices[0].Key
+
+	if m, ok := r.Lookup("kokoro-v1_0-int8"); !ok || m.App != "kokoro" {
+		t.Fatalf("lookup: %+v %v", m, ok)
+	}
+	if _, ok := r.Lookup("kokoro"); ok {
+		t.Fatal("lookup matched an app name")
+	}
+	for _, name := range []string{"kokoro", "kokoro-v1_0-int8"} {
+		m, v, err := r.Resolve(name, "")
+		if err != nil || m.ID != "kokoro-v1_0-int8" || v != first {
+			t.Fatalf("resolve %q: %+v %q %v", name, m, v, err)
+		}
+	}
+	if _, v, err := r.Resolve("kokoro", first); err != nil || v != first {
+		t.Fatalf("resolve with voice: %q %v", v, err)
+	}
+	if _, _, err := r.Resolve("kokoro", "nobody"); !errors.Is(err, engine.ErrUnknownVoice) {
+		t.Fatalf("unknown voice: %v", err)
+	}
+	if _, _, err := r.Resolve("xtts", ""); !errors.Is(err, engine.ErrUnknownModel) {
+		t.Fatalf("unknown model: %v", err)
+	}
+	// Two registered models with the same app name: only ids resolve.
+	k2 := spec("kokoro-fp32", 1, &c, 0)
+	k2.App = "kokoro"
+	if err := r.Register(k2); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.Resolve("kokoro", ""); !errors.Is(err, engine.ErrUnknownModel) {
+		t.Fatalf("ambiguous app name: %v", err)
+	}
+	if m, _, err := r.Resolve("kokoro-fp32", ""); err != nil || m.ID != "kokoro-fp32" {
+		t.Fatalf("id still resolves: %+v %v", m, err)
+	}
+}

@@ -50,7 +50,7 @@ func Spec(m models.Manifest, dir string, instances int, opt Options) engine.Spec
 		instances = m.Defaults.Instances
 	}
 	return engine.Spec{
-		ID: m.ID, Kind: engine.KindSherpa, Rev: m.Archive.SHA256, Voices: Voices(m), Instances: instances,
+		ID: m.ID, Kind: engine.KindSherpa, App: m.AppModel, Rev: m.Archive.SHA256, Voices: Voices(m), Instances: instances,
 		New: func() (engine.Model, error) { return New(m, dir, opt) },
 	}
 }

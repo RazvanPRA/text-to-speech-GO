@@ -89,7 +89,7 @@ func (s *Store) claimedLocked(c store.Claim) *sentence {
 }
 
 // CompleteClaim implements store.QueueStore.
-func (s *Store) CompleteClaim(_ context.Context, c store.Claim, cacheKey [32]byte, _ int) (store.Settled, error) {
+func (s *Store) CompleteClaim(_ context.Context, c store.Claim, cacheKey [32]byte, durationMs int) (store.Settled, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	se := s.claimedLocked(c)
@@ -97,7 +97,7 @@ func (s *Store) CompleteClaim(_ context.Context, c store.Claim, cacheKey [32]byt
 		return store.Settled{}, nil
 	}
 	key := cacheKey
-	se.status, se.cacheKey, se.errorCode = "done", &key, ""
+	se.status, se.cacheKey, se.errorCode, se.duration = "done", &key, "", durationMs
 	k := chapterKey{c.JobID, c.Chapter}
 	ch := s.chapters[k]
 	ch.Done++

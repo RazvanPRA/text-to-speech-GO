@@ -22,7 +22,15 @@ limits:
   maxSentenceChars: 400       # ABook's MAX_SENTENCE_CHARS
   maxJobSentences: 30000
   maxConnections: 4
-  chaptersInFlight: 2
+  chaptersInFlight: 2         # chapters pushed before the phone must ack (ABV_CHAPTERS_IN_FLIGHT)
+  maxActiveJobs: 4            # open + queued jobs per device (ABV_MAX_ACTIVE_JOBS)
+  maxMessageBytes: 16777216   # one WebSocket message, i.e. one chapter (ABV_MAX_MESSAGE_BYTES)
+server:                       # WebSocket hub (/v1/ws)
+  helloTimeout: 5s            # the first message must be hello (ABV_HELLO_TIMEOUT)
+  pingInterval: 30s           # keep-alive (ABV_PING_INTERVAL)
+  writeTimeout: 30s           # one frame
+  progressEvery: 500ms        # job.progress throttle per job
+  sweepEvery: 5s              # re-check undelivered chapters without an event
 maintenance:
   interval: 24h               # purge: leftover text, old jobs, audio cache cap
   jobRetention: 720h          # 30 days

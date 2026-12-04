@@ -112,6 +112,7 @@ type Limits struct {
 type Model struct {
 	ID     string  `json:"id"`
 	Kind   string  `json:"kind"`
+	App    string  `json:"app,omitempty"` // the ABook app's short name ("kokoro"), accepted by job.open
 	Voices []Voice `json:"voices"`
 }
 

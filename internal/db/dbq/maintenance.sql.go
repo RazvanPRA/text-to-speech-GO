@@ -16,7 +16,8 @@ WHERE j.updated_at < $1
   AND j.status IN ('done', 'cancelled', 'open')
   AND (j.status <> 'done' OR NOT EXISTS (
         SELECT 1 FROM chapters c
-        WHERE c.job_id = j.id AND c.status IN ('pending', 'synth', 'ready')))
+        WHERE c.job_id = j.id AND (c.status IN ('pending', 'synth', 'ready')
+                                   OR (c.status = 'failed' AND c.delivered_at IS NULL))))
 `
 
 // Idle jobs whose work is over: done, cancelled, or abandoned while open.
@@ -77,10 +78,10 @@ const purgeDeliveredText = `-- name: PurgeDeliveredText :execrows
 UPDATE sentences s SET text = NULL
 FROM chapters c
 WHERE s.job_id = c.job_id AND s.chapter = c.idx
-  AND s.text IS NOT NULL AND c.status = 'delivered'
+  AND s.text IS NOT NULL AND (c.status = 'delivered' OR c.delivered_at IS NOT NULL)
 `
 
-// Safety net: text of delivered chapters must be gone.
+// Safety net: text of acked chapters (delivered, or failed and acked) must be gone.
 func (q *Queries) PurgeDeliveredText(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeDeliveredText)
 	if err != nil {

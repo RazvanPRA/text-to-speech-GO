@@ -56,7 +56,7 @@ const (
 	ChapterSynth     ChapterStatus = "synth"
 	ChapterReady     ChapterStatus = "ready"     // all audio ready, waiting to be pushed/acked
 	ChapterDelivered ChapterStatus = "delivered" // acked by the phone; text purged
-	ChapterFailed    ChapterStatus = "failed"
+	ChapterFailed    ChapterStatus = "failed"    // no sentence succeeded; still pushed (errors only) and acked: DeliveredAt is set, the status stays
 )
 
 // Device is a paired phone.
@@ -125,6 +125,27 @@ type Sentence struct {
 	Status    string
 	Attempts  int
 	ErrorCode string
+}
+
+// SentenceAudio is one sentence of a settled chapter as the hub pushes it:
+// its audio reference when done, its error code when failed.
+type SentenceAudio struct {
+	Idx        int
+	TextSHA1   [20]byte
+	Status     string
+	ErrorCode  string
+	CacheKey   [32]byte
+	HasAudio   bool // done, with a cache key
+	DurationMs int
+}
+
+// ChapterRef names a settled chapter (ready or failed) that the phone has
+// not acked yet.
+type ChapterRef struct {
+	JobID         string
+	Chapter       int
+	Status        ChapterStatus
+	SentenceCount int
 }
 
 // Claim is one sentence checked out of the queue for synthesis. Attempt
@@ -209,9 +230,19 @@ type JobStore interface {
 	ChapterSentences(ctx context.Context, jobID string, chapter int) ([]Sentence, error)
 	// MarkChapterReady: pending|synth → ready. Returns false if not applicable.
 	MarkChapterReady(ctx context.Context, jobID string, chapter int) (bool, error)
-	// MarkChapterDelivered: ready → delivered and purges the chapter's text.
-	// A duplicate ack returns false and no error.
+	// MarkChapterDelivered acks a settled chapter: ready → delivered, or a
+	// failed chapter keeps its status; both get DeliveredAt and lose their
+	// text. A duplicate ack, or an ack of an unsettled chapter, returns false
+	// and no error.
 	MarkChapterDelivered(ctx context.Context, jobID string, chapter int) (bool, error)
+	// ChapterAudio lists the sentences of a chapter in idx order with their
+	// audio references.
+	ChapterAudio(ctx context.Context, jobID string, chapter int) ([]SentenceAudio, error)
+	// UndeliveredChapters lists the device's settled, unacked chapters of
+	// queued or done jobs, in the order they settled.
+	UndeliveredChapters(ctx context.Context, deviceID string) ([]ChapterRef, error)
+	// CountActiveJobs counts the device's open and queued jobs.
+	CountActiveJobs(ctx context.Context, deviceID string) (int, error)
 	// FinishJob marks a queued job done (all sentences synthesized). Chapters
 	// may still wait for delivery. Returns false if the job was not queued.
 	FinishJob(ctx context.Context, jobID string) (bool, error)
@@ -265,7 +296,7 @@ type QueueStore interface {
 
 // MaintenanceStore runs the periodic clean-up.
 type MaintenanceStore interface {
-	// PurgeText removes any text left on delivered chapters and cancelled jobs.
+	// PurgeText removes any text left on acked chapters and cancelled jobs.
 	PurgeText(ctx context.Context) (int64, error)
 	// DeleteJobsBefore removes cancelled, abandoned-open and done jobs last
 	// updated before t; a done job with an undelivered chapter is kept.

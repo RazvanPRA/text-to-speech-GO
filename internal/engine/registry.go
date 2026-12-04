@@ -17,6 +17,7 @@ type Factory func() (Model, error)
 type Spec struct {
 	ID        string
 	Kind      Kind
+	App       string  // the ABook app's short name for the model ("kokoro"), if any
 	Voices    []Voice // known without loading the model
 	Rev       string  // changes whenever the model's output may change (the archive sha256); part of the audio cache key
 	Instances int     // how many may run at once (>= 1)
@@ -27,6 +28,7 @@ type Spec struct {
 type ModelInfo struct {
 	ID        string  `json:"id"`
 	Kind      Kind    `json:"kind"`
+	App       string  `json:"app,omitempty"`
 	Rev       string  `json:"rev,omitempty"`
 	Voices    []Voice `json:"voices"`
 	Instances int     `json:"instances"`
@@ -91,10 +93,50 @@ func (r *Registry) Models() []ModelInfo {
 	defer r.mu.Unlock()
 	out := make([]ModelInfo, 0, len(r.pools))
 	for _, p := range r.pools {
-		out = append(out, ModelInfo{ID: p.spec.ID, Kind: p.spec.Kind, Rev: p.spec.Rev, Voices: p.spec.Voices, Instances: p.spec.Instances})
+		out = append(out, ModelInfo{ID: p.spec.ID, Kind: p.spec.Kind, App: p.spec.App, Rev: p.spec.Rev, Voices: p.spec.Voices, Instances: p.spec.Instances})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// Lookup returns a registered model by id.
+func (r *Registry) Lookup(id string) (ModelInfo, bool) {
+	for _, m := range r.Models() {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return ModelInfo{}, false
+}
+
+// Resolve finds a registered model by id, or by the app's short name when
+// exactly one registered model has it, and checks the voice (empty: the
+// model's first voice). Only registered (installed and loaded) models
+// resolve, so a job for anything else is refused up front.
+func (r *Registry) Resolve(name, voice string) (ModelInfo, string, error) {
+	var hits []ModelInfo
+	for _, m := range r.Models() {
+		if m.ID == name {
+			hits = []ModelInfo{m}
+			break
+		}
+		if m.App != "" && m.App == name {
+			hits = append(hits, m)
+		}
+	}
+	if len(hits) != 1 {
+		return ModelInfo{}, "", ErrUnknownModel
+	}
+	m := hits[0]
+	if voice == "" {
+		return m, m.Voices[0].Key, nil
+	}
+	for _, v := range m.Voices {
+		if v.Key == voice {
+			return m, voice, nil
+		}
+	}
+	return ModelInfo{}, "", ErrUnknownVoice
 }
 
 // Lease is an instance checked out of the pool. Release it exactly once.

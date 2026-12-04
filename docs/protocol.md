@@ -39,7 +39,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 ```json
 {"type":"welcome","server":"abook-voice/0.6.0","protocol":1,"format":"aac","chaptersInFlight":2,
  "limits":{"maxSentenceChars":400,"maxJobSentences":30000,"maxActiveJobs":4,"maxMessageBytes":16777216},
- "models":[{"id":"kokoro-v1_0-int8","kind":"kokoro","voices":[{"key":"af_heart","name":"Kokoro · Heart","languages":["en-US"],"sampleRate":24000}]}],
+ "models":[{"id":"kokoro-v1_0-int8","kind":"kokoro","app":"kokoro","voices":[{"key":"af_heart","name":"Kokoro · Heart","languages":["en-US"],"sampleRate":24000}]}],
  "jobs":[{"jobId":"…","bookId":"…","model":"kokoro-v1_0-int8","voice":"af_heart","status":"queued","done":120,"total":300,"undeliveredChapters":[0,1]}]}
 ```
 
@@ -47,7 +47,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 | --- | --- |
 | `format` | the format every frame uses (`aac` or `pcm16`) |
 | `chaptersInFlight` | how many chapters the server pushes before it waits for an ack |
-| `models` | only models that are installed and loaded, so `job.open` will accept them |
+| `models` | only models that are installed and loaded, so `job.open` will accept them; `app` is the ABook short name (`kokoro`, `piper`) when the model has one |
 | `jobs` | the device's jobs that are not cancelled and still have unfinished synthesis or undelivered chapters |
 | `jobs[].status` | `open` (upload not finished), `queued` (synthesizing) or `done` |
 | `jobs[].undeliveredChapters` | settled (`ready` or `failed`) chapters not yet acked; the server pushes them next |
@@ -64,7 +64,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 The client may send all of these without waiting for a reply.
 
 - **`jobId`** is chosen by the client (a UUID) and is at most 255 bytes. It is how the client finds the job again after a reconnect.
-- **`model`** is a model id from `welcome.models`, or the app's short name (`kokoro`, `piper`), which maps to the installed manifest. If the model is not loaded the reply is `error{unknown_model}`, and if the voice does not exist the reply is `error{unknown_voice}`. In both cases the job is not created.
+- **`model`** is a model `id` from `welcome.models`, or its `app` name (`kokoro`, `piper`) when exactly one loaded model has it. If the model is not loaded the reply is `error{unknown_model}`, and if the voice does not exist the reply is `error{unknown_voice}`. In both cases the job is not created.
 - **`priority`** is `now`, `soon` or `prepare` (the default).
 - **`chapterCount`** must be at least 1. Each `job.chapter` needs `0 ≤ chapter < chapterCount`. A chapter that is never sent counts as empty.
 - **Sentences** must be the **exact strings the client segmented**, because the client's cache key is the SHA-1 of the exact UTF-8 text. The server never re-segments, trims or normalizes text.
@@ -164,7 +164,7 @@ Send it only after **every** file of the chapter is safely stored. The server th
 {"type":"job.priority","jobId":"<uuid>","chapter":7,"priority":"now"}
 ```
 
-- `job.cancel` stops a job and deletes all its text. A sentence already being synthesized finishes, but is not sent. Chapters that settled before the cancel can still be pushed and acked.
+- `job.cancel` stops a job and deletes all its text. A sentence already being synthesized finishes, but is not sent. Nothing more of a cancelled job is pushed, not even chapters that settled before the cancel.
 - `job.priority` moves one chapter ahead of the job's own priority, for example when the user opens it.
 - Neither message gets a reply on success. An unknown job gets `error{not_found}`.
 

@@ -29,6 +29,7 @@ type Config struct {
 	Limits       Limits        `yaml:"limits"`
 	Maintenance  Maintenance   `yaml:"maintenance"`
 	Queue        Queue         `yaml:"queue"`
+	Server       Server        `yaml:"server"`
 	Shutdown     time.Duration `yaml:"shutdownTimeout"`
 }
 
@@ -46,6 +47,15 @@ type Sherpa struct {
 	Instances  int      `yaml:"instances"`  // instances per model
 	NumThreads int      `yaml:"numThreads"` // threads per instance
 	Provider   string   `yaml:"provider"`   // cpu | cuda
+}
+
+// Server configures the WebSocket hub.
+type Server struct {
+	HelloTimeout  time.Duration `yaml:"helloTimeout"`  // the first message must be hello within this
+	PingInterval  time.Duration `yaml:"pingInterval"`  // keep-alive; a client that misses a pong is dropped
+	WriteTimeout  time.Duration `yaml:"writeTimeout"`  // one frame
+	ProgressEvery time.Duration `yaml:"progressEvery"` // job.progress throttle per job
+	SweepEvery    time.Duration `yaml:"sweepEvery"`    // re-check undelivered chapters without an event
 }
 
 // Queue configures the synthesis workers (internal/scheduler).
@@ -72,6 +82,8 @@ type Limits struct {
 	MaxJobSentences  int `yaml:"maxJobSentences"`
 	MaxConnections   int `yaml:"maxConnections"`
 	ChaptersInFlight int `yaml:"chaptersInFlight"`
+	MaxActiveJobs    int `yaml:"maxActiveJobs"`   // open + queued jobs per device
+	MaxMessageBytes  int `yaml:"maxMessageBytes"` // one WebSocket message (a whole chapter)
 }
 
 // Default returns the configuration used when nothing is set.
@@ -88,6 +100,12 @@ func Default() Config {
 			MaxJobSentences:  30000,
 			MaxConnections:   4,
 			ChaptersInFlight: 2,
+			MaxActiveJobs:    4,
+			MaxMessageBytes:  16 << 20,
+		},
+		Server: Server{
+			HelloTimeout: 5 * time.Second, PingInterval: 30 * time.Second, WriteTimeout: 30 * time.Second,
+			ProgressEvery: 500 * time.Millisecond, SweepEvery: 5 * time.Second,
 		},
 		Maintenance: Maintenance{
 			Interval:     24 * time.Hour,
@@ -147,6 +165,8 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 		"ABV_MAX_JOB_SENTENCES":  &cfg.Limits.MaxJobSentences,
 		"ABV_MAX_CONNECTIONS":    &cfg.Limits.MaxConnections,
 		"ABV_CHAPTERS_IN_FLIGHT": &cfg.Limits.ChaptersInFlight,
+		"ABV_MAX_ACTIVE_JOBS":    &cfg.Limits.MaxActiveJobs,
+		"ABV_MAX_MESSAGE_BYTES":  &cfg.Limits.MaxMessageBytes,
 		"ABV_SHERPA_INSTANCES":   &cfg.Sherpa.Instances,
 		"ABV_SHERPA_THREADS":     &cfg.Sherpa.NumThreads,
 		"ABV_QUEUE_MAX_ATTEMPTS": &cfg.Queue.MaxAttempts,
@@ -167,6 +187,8 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 		"ABV_QUEUE_RETRY_BASE":    &cfg.Queue.RetryBase,
 		"ABV_QUEUE_POLL_INTERVAL": &cfg.Queue.PollInterval,
 		"ABV_QUEUE_SYNTH_TIMEOUT": &cfg.Queue.SynthTimeout,
+		"ABV_HELLO_TIMEOUT":       &cfg.Server.HelloTimeout,
+		"ABV_PING_INTERVAL":       &cfg.Server.PingInterval,
 	}
 	for k, p := range durs {
 		if v, ok := lookup(k); ok && v != "" {
@@ -201,7 +223,7 @@ func (c Config) Validate() error {
 		return errors.New("listen must be set")
 	}
 	if c.Limits.MaxSentenceChars <= 0 || c.Limits.MaxJobSentences <= 0 ||
-		c.Limits.MaxConnections <= 0 || c.Limits.ChaptersInFlight <= 0 {
+		c.Limits.MaxConnections <= 0 || c.Limits.ChaptersInFlight <= 0 || c.Limits.MaxActiveJobs <= 0 || c.Limits.MaxMessageBytes <= 0 {
 		return errors.New("limits must be positive")
 	}
 	if c.Sherpa.Instances < 0 || c.Sherpa.NumThreads < 0 {
@@ -221,6 +243,9 @@ func (c Config) Validate() error {
 	}
 	if c.Queue.MaxAttempts < 1 || c.Queue.MaxAttempts > 20 || c.Queue.RetryBase <= 0 || c.Queue.PollInterval <= 0 || c.Queue.SynthTimeout <= 0 {
 		return errors.New("queue: maxAttempts 1..20, retryBase, pollInterval and synthTimeout positive")
+	}
+	if s := c.Server; s.HelloTimeout <= 0 || s.PingInterval <= 0 || s.WriteTimeout <= 0 || s.ProgressEvery <= 0 || s.SweepEvery <= 0 {
+		return errors.New("server: helloTimeout, pingInterval, writeTimeout, progressEvery and sweepEvery must be positive")
 	}
 	return nil
 }

@@ -308,6 +308,52 @@ func (s *Store) ChapterSentences(ctx context.Context, jobID string, chapter int)
 	return out, nil
 }
 
+// ChapterAudio implements store.JobStore.
+func (s *Store) ChapterAudio(ctx context.Context, jobID string, chapter int) ([]store.SentenceAudio, error) {
+	rows, err := s.q.ChapterAudio(ctx, dbq.ChapterAudioParams{JobID: jobID, Chapter: int32(chapter)}) //nolint:gosec // bounded
+	if err != nil {
+		return nil, err
+	}
+	out := make([]store.SentenceAudio, 0, len(rows))
+	for _, r := range rows {
+		sa := store.SentenceAudio{Idx: int(r.Idx), Status: r.Status}
+		copy(sa.TextSHA1[:], r.TextSha1)
+		if r.ErrorCode != nil {
+			sa.ErrorCode = *r.ErrorCode
+		}
+		if r.Status == "done" && len(r.CacheKey) == len(sa.CacheKey) {
+			copy(sa.CacheKey[:], r.CacheKey)
+			sa.HasAudio = true
+		}
+		if r.DurationMs != nil {
+			sa.DurationMs = int(*r.DurationMs)
+		}
+		out = append(out, sa)
+	}
+	return out, nil
+}
+
+// UndeliveredChapters implements store.JobStore.
+func (s *Store) UndeliveredChapters(ctx context.Context, deviceID string) ([]store.ChapterRef, error) {
+	rows, err := s.q.UndeliveredChapters(ctx, &deviceID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]store.ChapterRef, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, store.ChapterRef{
+			JobID: r.JobID, Chapter: int(r.Idx), Status: store.ChapterStatus(r.Status), SentenceCount: int(r.SentenceCount),
+		})
+	}
+	return out, nil
+}
+
+// CountActiveJobs implements store.JobStore.
+func (s *Store) CountActiveJobs(ctx context.Context, deviceID string) (int, error) {
+	n, err := s.q.CountActiveJobs(ctx, &deviceID)
+	return int(n), err
+}
+
 // MarkChapterReady implements store.JobStore.
 func (s *Store) MarkChapterReady(ctx context.Context, jobID string, chapter int) (bool, error) {
 	var changed bool

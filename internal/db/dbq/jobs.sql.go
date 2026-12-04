@@ -60,6 +60,53 @@ func (q *Queries) CancelJobSentences(ctx context.Context, jobID string) error {
 	return err
 }
 
+const chapterAudio = `-- name: ChapterAudio :many
+SELECT idx, text_sha1, status, error_code, cache_key, duration_ms FROM sentences
+WHERE job_id = $1 AND chapter = $2 ORDER BY idx
+`
+
+type ChapterAudioParams struct {
+	JobID   string
+	Chapter int32
+}
+
+type ChapterAudioRow struct {
+	Idx        int32
+	TextSha1   []byte
+	Status     string
+	ErrorCode  *string
+	CacheKey   []byte
+	DurationMs *int32
+}
+
+// What the hub pushes: every sentence of a chapter with its audio reference.
+func (q *Queries) ChapterAudio(ctx context.Context, arg ChapterAudioParams) ([]ChapterAudioRow, error) {
+	rows, err := q.db.Query(ctx, chapterAudio, arg.JobID, arg.Chapter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ChapterAudioRow{}
+	for rows.Next() {
+		var i ChapterAudioRow
+		if err := rows.Scan(
+			&i.Idx,
+			&i.TextSha1,
+			&i.Status,
+			&i.ErrorCode,
+			&i.CacheKey,
+			&i.DurationMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const chapterTexts = `-- name: ChapterTexts :many
 SELECT idx, text_sha1, text, status, attempts, error_code FROM sentences
 WHERE job_id = $1 AND chapter = $2 ORDER BY idx
@@ -164,6 +211,17 @@ func (q *Queries) CompleteSentence(ctx context.Context, arg CompleteSentencePara
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const countActiveJobs = `-- name: CountActiveJobs :one
+SELECT count(*)::integer FROM jobs WHERE device_id = $1 AND status IN ('open', 'queued')
+`
+
+func (q *Queries) CountActiveJobs(ctx context.Context, deviceID *string) (int32, error) {
+	row := q.db.QueryRow(ctx, countActiveJobs, deviceID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const finishJob = `-- name: FinishJob :execrows
@@ -397,8 +455,9 @@ func (q *Queries) LockJob(ctx context.Context, id string) (Job, error) {
 }
 
 const markChapterDelivered = `-- name: MarkChapterDelivered :execrows
-UPDATE chapters SET status = 'delivered', delivered_at = now()
-WHERE job_id = $1 AND idx = $2 AND status = 'ready'
+UPDATE chapters
+SET status = CASE WHEN status = 'ready' THEN 'delivered' ELSE status END, delivered_at = now()
+WHERE job_id = $1 AND idx = $2 AND status IN ('ready', 'failed') AND delivered_at IS NULL
 `
 
 type MarkChapterDeliveredParams struct {
@@ -406,6 +465,7 @@ type MarkChapterDeliveredParams struct {
 	Idx   int32
 }
 
+// The ack of a settled chapter. A failed chapter keeps its status.
 func (q *Queries) MarkChapterDelivered(ctx context.Context, arg MarkChapterDeliveredParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markChapterDelivered, arg.JobID, arg.Idx)
 	if err != nil {
@@ -471,4 +531,46 @@ UPDATE jobs SET updated_at = now() WHERE id = $1
 func (q *Queries) TouchJob(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, touchJob, id)
 	return err
+}
+
+const undeliveredChapters = `-- name: UndeliveredChapters :many
+SELECT c.job_id, c.idx, c.status, c.sentence_count
+FROM chapters c JOIN jobs j ON j.id = c.job_id
+WHERE j.device_id = $1 AND j.status IN ('queued', 'done')
+  AND c.status IN ('ready', 'failed') AND c.delivered_at IS NULL
+ORDER BY c.ready_at, c.job_id, c.idx
+`
+
+type UndeliveredChaptersRow struct {
+	JobID         string
+	Idx           int32
+	Status        string
+	SentenceCount int32
+}
+
+// Settled chapters the device has not acked, in the order they settled.
+// Cancelled jobs push nothing more.
+func (q *Queries) UndeliveredChapters(ctx context.Context, deviceID *string) ([]UndeliveredChaptersRow, error) {
+	rows, err := q.db.Query(ctx, undeliveredChapters, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UndeliveredChaptersRow{}
+	for rows.Next() {
+		var i UndeliveredChaptersRow
+		if err := rows.Scan(
+			&i.JobID,
+			&i.Idx,
+			&i.Status,
+			&i.SentenceCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
