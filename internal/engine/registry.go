@@ -18,6 +18,7 @@ type Spec struct {
 	ID        string
 	Kind      Kind
 	Voices    []Voice // known without loading the model
+	Rev       string  // changes whenever the model's output may change (the archive sha256); part of the audio cache key
 	Instances int     // how many may run at once (>= 1)
 	New       Factory
 }
@@ -26,6 +27,7 @@ type Spec struct {
 type ModelInfo struct {
 	ID        string  `json:"id"`
 	Kind      Kind    `json:"kind"`
+	Rev       string  `json:"rev,omitempty"`
 	Voices    []Voice `json:"voices"`
 	Instances int     `json:"instances"`
 }
@@ -89,7 +91,7 @@ func (r *Registry) Models() []ModelInfo {
 	defer r.mu.Unlock()
 	out := make([]ModelInfo, 0, len(r.pools))
 	for _, p := range r.pools {
-		out = append(out, ModelInfo{ID: p.spec.ID, Kind: p.spec.Kind, Voices: p.spec.Voices, Instances: p.spec.Instances})
+		out = append(out, ModelInfo{ID: p.spec.ID, Kind: p.spec.Kind, Rev: p.spec.Rev, Voices: p.spec.Voices, Instances: p.spec.Instances})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
