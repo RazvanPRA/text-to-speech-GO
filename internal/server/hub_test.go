@@ -923,3 +923,90 @@ func TestNoHubAnswers503(t *testing.T) {
 		t.Fatalf("got %v %v", res, err)
 	}
 }
+
+func TestSentenceLimitSurvivesResendAndReconnect(t *testing.T) {
+	e := newHubEnv(t, func(l *config.Limits, _ *config.Server, _ *hooked) { l.MaxJobSentences = 3 })
+	_, tok := e.device(t, "phone")
+	c, _ := e.connect(t, tok)
+	c.send(protocol.JobOpen{JobID: "j", BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 3})
+	c.send(protocol.JobChapter{JobID: "j", Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: "a."}}})
+	// A resend of chapter 0 with more sentences is ignored, not stored.
+	c.send(protocol.JobChapter{JobID: "j", Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: "a."}, {Idx: 1, Text: "b."}, {Idx: 2, Text: "c."}, {Idx: 3, Text: "d."}}})
+	c.send(protocol.JobChapter{JobID: "j", Chapter: 1, Sentences: []protocol.Sentence{{Idx: 0, Text: "e."}}})
+	waitFor(t, "two chapters", func() bool {
+		chs, _ := e.st.ListChapters(context.Background(), "j")
+		return len(chs) == 2
+	})
+	chs, _ := e.st.ListChapters(context.Background(), "j")
+	if chs[0].SentenceCount != 1 {
+		t.Fatalf("resend grew chapter 0: %+v", chs[0])
+	}
+	_ = c.ws.Close(websocket.StatusNormalClosure, "reconnect")
+	// A new connection does not reset the count: 2 stored + 2 > 3.
+	c2, _ := e.connect(t, tok)
+	c2.send(protocol.JobChapter{JobID: "j", Chapter: 2, Sentences: []protocol.Sentence{{Idx: 0, Text: "f."}, {Idx: 1, Text: "g."}}})
+	c2.expectError(protocol.CodeInvalidJob)
+}
+
+func TestOversizedHelloAndPreAuthCap(t *testing.T) {
+	e := newHubEnv(t, func(l *config.Limits, _ *config.Server, _ *hooked) { l.MaxConnections = 1 })
+	c := e.dial(t)
+	_ = c.ws.Write(context.Background(), websocket.MessageText, bytes.Repeat([]byte("a"), 8<<10))
+	c.expectClosed(websocket.StatusMessageTooBig)
+
+	// maxPending = 2*1+4 = 6 sockets may wait in hello; the 7th is refused.
+	for range 6 {
+		e.dial(t)
+	}
+	waitFor(t, "pending sockets", func() bool {
+		e.hub.mu.Lock()
+		defer e.hub.mu.Unlock()
+		return e.hub.pending == 6
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, res, err := websocket.Dial(ctx, e.url, nil)
+	if res != nil && res.Body != nil {
+		_ = res.Body.Close()
+	}
+	if err == nil || res == nil || res.StatusCode != 503 {
+		t.Fatalf("7th pre-auth socket: %v %v", res, err)
+	}
+}
+
+func TestAckAndIDBounds(t *testing.T) {
+	e := newHubEnv(t)
+	_, tok := e.device(t, "phone")
+	c, _ := e.connect(t, tok)
+	c.submit("j", []string{"one."})
+	c.expectAccepted("j", 1)
+	c.mustChapter(nil)
+	c.send(protocol.ChapterAck{JobID: "j", Chapter: 4294967296}) // would wrap to 0 as int32
+	c.expectError(protocol.CodeNotFound)
+	c.send(protocol.JobPriority{JobID: "j", Chapter: -1, Priority: "now"})
+	c.expectError(protocol.CodeNotFound)
+	if ch, _ := chapterStatus(t, e.st, "j", 0); ch.Status != store.ChapterReady {
+		t.Fatalf("out-of-range ack changed chapter 0: %s", ch.Status)
+	}
+	c.send(protocol.JobCancel{JobID: "bad\x00id"})
+	c.expectError(protocol.CodeNotFound)
+	if strings.Contains(e.logs.String(), "level=ERROR") {
+		t.Fatalf("bad ids reached the database:\n%s", e.logs.String())
+	}
+}
+
+func TestJobRoutesDroppedOnDisconnect(t *testing.T) {
+	e := newHubEnv(t)
+	_, tok := e.device(t, "phone")
+	c, _ := e.connect(t, tok)
+	c.submit("j", []string{"one."})
+	c.expectAccepted("j", 1)
+	c.send(protocol.JobCancel{JobID: "j2"})
+	c.expectError(protocol.CodeNotFound)
+	_ = c.ws.Close(websocket.StatusNormalClosure, "bye")
+	waitFor(t, "routes dropped", func() bool {
+		e.hub.mu.Lock()
+		defer e.hub.mu.Unlock()
+		return len(e.hub.jobDevice) == 0 && len(e.hub.conns) == 0
+	})
+}

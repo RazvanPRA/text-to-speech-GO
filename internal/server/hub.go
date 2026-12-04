@@ -60,7 +60,8 @@ type Hub struct {
 
 	mu        sync.Mutex
 	conns     map[string]*conn  // device id → its connection
-	jobDevice map[string]string // job id → device id, for routing events
+	jobDevice map[string]string // job id → device id, for routing events (connected devices only)
+	pending   int               // sockets that have not finished hello
 	closed    bool
 	wg        sync.WaitGroup // live connections
 }
@@ -84,22 +85,40 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "shutting down", http.StatusServiceUnavailable)
 		return
 	}
+	if h.pending >= h.maxPending() {
+		h.mu.Unlock()
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
+	h.pending++
 	h.wg.Add(1)
 	h.mu.Unlock()
 	defer h.wg.Done()
+	pendingDone := false
+	notPending := func() {
+		if !pendingDone {
+			pendingDone = true
+			h.mu.Lock()
+			h.pending--
+			h.mu.Unlock()
+		}
+	}
+	defer notPending()
 
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		return // Accept already wrote the HTTP error
 	}
-	ws.SetReadLimit(int64(h.o.Limits.MaxMessageBytes))
+	// Until hello succeeds a peer is unknown: a hello is small.
+	ws.SetReadLimit(maxHelloBytes)
 	// The connection lives until it ends or the hub closes it.
 	ctx, cancel := context.WithCancel(h.base)
 	defer cancel()
 	c := &conn{h: h, ws: ws, ctx: ctx, cancel: cancel, kick: make(chan struct{}, 1), flush: make(chan struct{}, 1),
-		inFlight: map[chapterRef]bool{}, uploads: map[string]*upload{},
+		inFlight: map[chapterRef]bool{},
 		progress: map[string]protocol.JobProgress{}, jobsDone: map[string]bool{}}
 	c.log = h.o.Log.With("remote", r.RemoteAddr)
+	c.helloDone = notPending
 	c.run()
 }
 
@@ -121,10 +140,28 @@ func (h *Hub) register(c *conn) (old *conn, err error) {
 func (h *Hub) unregister(c *conn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.conns[c.device.ID] == c {
-		delete(h.conns, c.device.ID)
+	if h.conns[c.device.ID] != c {
+		return
+	}
+	delete(h.conns, c.device.ID)
+	// Routes are only needed while the device is connected; welcome and the
+	// handlers add them again. This keeps the map bounded.
+	for job, d := range h.jobDevice {
+		if d == c.device.ID {
+			delete(h.jobDevice, job)
+		}
 	}
 }
+
+// forgetJob drops the route of a cancelled or rejected job.
+func (h *Hub) forgetJob(jobID string) {
+	h.mu.Lock()
+	delete(h.jobDevice, jobID)
+	h.mu.Unlock()
+}
+
+// maxPending caps sockets still in hello (unauthenticated).
+func (h *Hub) maxPending() int { return 2*h.o.Limits.MaxConnections + 4 }
 
 // noteJob remembers which device owns a job, for event routing.
 func (h *Hub) noteJob(jobID, deviceID string) {
@@ -206,6 +243,9 @@ var (
 	errHubClosed = errors.New("hub closed")
 	errBusy      = errors.New("too many connections")
 )
+
+// maxHelloBytes is the read limit before authentication.
+const maxHelloBytes = 4 << 10
 
 // closeGrace is how long Close waits for close handshakes.
 const closeGrace = 5 * time.Second

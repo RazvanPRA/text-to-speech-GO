@@ -52,7 +52,7 @@ The reference client (`abook-voice client`, S6) talks to `/v1/ws` as the phone w
 ```sh
 ./dev.sh up
 ./dev.sh device add laptop            # prints a token once
-./dev.sh client -f book.txt -token <token> -m kokoro -v af_heart
+ABV_TOKEN=<token> ./dev.sh client -f book.txt -m kokoro -v af_heart
 docker compose kill server           # mid-job; the client keeps retrying
 ./dev.sh up                          # the client resumes and finishes
 ```

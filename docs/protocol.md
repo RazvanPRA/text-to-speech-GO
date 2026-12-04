@@ -24,7 +24,8 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 - There is **one connection per device**. A new `hello` with the same token closes the older connection with `error{replaced}`.
 - There are at most `limits.maxConnections` (4) authenticated connections. A further one gets `error{busy}`.
 - The server pings every 30 s. A client that stops answering is disconnected; its work and its undelivered chapters stay.
-- One message may be at most `limits.maxMessageBytes` (16 MiB). A larger one closes the connection with WebSocket status 1009.
+- One message may be at most `limits.maxMessageBytes` (16 MiB). A larger one closes the connection with WebSocket status 1009, without an `error` message. Resending the same chapter would fail again, so a client checks the size of each `job.chapter` against `welcome.limits.maxMessageBytes` before sending it, and synthesizes a chapter that is too big itself. Until `hello` succeeds the limit is 4 KiB.
+- The server does not negotiate WebSocket compression (permessage-deflate). The audio is compressed already.
 
 ### hello (client → server)
 
@@ -49,6 +50,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 | `chaptersInFlight` | how many chapters the server pushes before it waits for an ack |
 | `models` | only models that are installed and loaded, so `job.open` will accept them; `app` is the ABook short name (`kokoro`, `piper`) when the model has one |
 | `jobs` | the device's jobs that are not cancelled and still have unfinished synthesis or undelivered chapters |
+| `jobs[].model`, `jobs[].app` | the server model id, and its app name while that model is loaded (omitted otherwise) |
 | `jobs[].status` | `open` (upload not finished), `queued` (synthesizing) or `done` |
 | `jobs[].undeliveredChapters` | settled (`ready` or `failed`) chapters not yet acked; the server pushes them next |
 
@@ -63,7 +65,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 
 The client may send all of these without waiting for a reply.
 
-- **`jobId`** is chosen by the client (a UUID) and is at most 255 bytes. It is how the client finds the job again after a reconnect.
+- **`jobId`** is chosen by the client and is at most 255 bytes. Use a random UUID: job ids are global on the server, and an id another device already uses gets `error{not_found}`. The client keeps, for each job it submitted, `jobId → (bookId, model app name, voice)` and the full text until `job.accepted`, so it can name the cache folder and re-upload after a reconnect.
 - **`model`** is a model `id` from `welcome.models`, or its `app` name (`kokoro`, `piper`) when exactly one loaded model has it. If the model is not loaded the reply is `error{unknown_model}`, and if the voice does not exist the reply is `error{unknown_voice}`. In both cases the job is not created.
 - **`priority`** is `now`, `soon` or `prepare` (the default).
 - **`chapterCount`** must be at least 1. Each `job.chapter` needs `0 ≤ chapter < chapterCount`. A chapter that is never sent counts as empty.
@@ -107,6 +109,8 @@ Every step can be repeated, so a client that loses the connection mid-upload sim
 {"type":"job.done","jobId":"<uuid>","status":"done"}
 ```
 
+`status` is always `done` in v1. A cancelled job (by `job.cancel` or by `invalid_job`) sends nothing more and disappears from `welcome.jobs`.
+
 `job.done` means synthesis has finished; some chapters may still be waiting to be pushed. The client's work on a job is finished when it has received `job.done` (or seen `status:"done"` in `welcome`) **and** it has acked every chapter.
 
 ## Chapter push
@@ -143,7 +147,14 @@ Each frame is one binary WebSocket message holding the audio of one sentence. Al
 | +37 | 4 | len | u32, length of `data`; the frame ends exactly after it |
 | +41 | len | data | the audio |
 
-`textSha1` and `durationMs` give ABook's cache file name directly: `audio/<bookId>/<model>-<voice>/<hex(textSha1)>_<durationMs>.m4a`. A client should check that `textSha1` matches the text it sent for `(chapter, idx)`. Identical sentences share one audio file.
+`rate` is always the voice's `sampleRate` from `welcome.models`: the server never resamples.
+
+For format `2`, `textSha1` and `durationMs` give ABook's cache file name directly: `audio/<bookId>/<app>-<voice>/<hex(textSha1)>_<durationMs>.m4a`, where the data is the whole file. Format `1` is raw PCM: a client that stores `.m4a` must encode it first (keeping `durationMs`). ABook asks for `formats:["aac"]` only.
+
+- **Identical sentences** share one audio file.
+- **Storing.** Write through a temporary file and rename it. Delete any other `<sha1>_*.m4a` of the same text in that folder (for example one the phone synthesized itself, with a different length): the server's file replaces it.
+- **Checking.** A client checks that `textSha1` equals the SHA-1 of the UTF-8 bytes of the text it sent for `(chapter, idx)`. On a mismatch it does not store that frame and treats the sentence as failed, then acks the chapter as usual. A mismatch means the texts differ on the two sides, so a resend would not help.
+- **Well-formed text.** Text must be well-formed UTF-16 before it is sent (no lone surrogate, for example from a cut in the middle of a surrogate pair): JSON turns a lone surrogate into U+FFFD, and its SHA-1 then differs from the phone's.
 
 ## chapter.ack (client → server)
 
@@ -151,7 +162,7 @@ Each frame is one binary WebSocket message holding the audio of one sentence. Al
 {"type":"chapter.ack","jobId":"<uuid>","chapter":0}
 ```
 
-Send it only after **every** file of the chapter is safely stored. The server then marks the chapter delivered and deletes its text from the database, and pushes the next chapter.
+Send it only after **every** file of the chapter is safely stored. Every pushed chapter needs an ack, including an empty one (`sentences:0`, a chapter that was never uploaded) and a `failed` one. The server then marks the chapter delivered and deletes its text from the database, and pushes the next chapter.
 
 - An ack for a chapter that is already delivered does nothing.
 - An ack for a chapter that has not settled is ignored.

@@ -214,8 +214,9 @@ type JobStore interface {
 	// to the other methods: the store does not re-check ownership.
 	CreateJob(ctx context.Context, j NewJob) (job Job, created bool, err error)
 	GetJob(ctx context.Context, id string) (Job, error)
-	// AddChapter stores the sentences of one chapter. Resubmitting the same
-	// chapter is a no-op. Fails with ErrJobNotOpen after CloseJob and with
+	// AddChapter stores the sentences of one chapter. A chapter that already
+	// has sentences is never changed: resubmitting it is a no-op, whatever it
+	// holds. Fails with ErrJobNotOpen after CloseJob and with
 	// ErrInvalidText (nothing stored) for invalid UTF-8 or a NUL byte.
 	AddChapter(ctx context.Context, jobID string, chapter int, sentences []SentenceInput) error
 	// CloseJob moves an open job to queued, counts its sentences and wakes

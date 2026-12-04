@@ -11,6 +11,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/RazvanPRA/text-to-speech-GO/internal/auth"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/engine"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/protocol"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store"
 )
@@ -18,13 +19,6 @@ import (
 type chapterRef struct {
 	job     string
 	chapter int
-}
-
-// upload tracks a job being submitted on this connection.
-type upload struct {
-	chapterCount int
-	seen         map[int]bool // chapters received on this connection
-	sentences    int          // their sentences, against maxJobSentences
 }
 
 // conn is one authenticated device connection. The handler goroutine reads;
@@ -43,12 +37,12 @@ type conn struct {
 	flush chan struct{} // send pending progress now (cap 1)
 
 	mu       sync.Mutex
-	inFlight map[chapterRef]bool // pushed, not acked
-	uploads  map[string]*upload
+	inFlight map[chapterRef]bool             // pushed, not acked
 	progress map[string]protocol.JobProgress // pending, not yet sent
 	jobsDone map[string]bool                 // job.done to send
 
 	closeOnce sync.Once
+	helloDone func() // leaves the hub's pending (pre-auth) count
 }
 
 func (c *conn) run() {
@@ -118,6 +112,8 @@ func (c *conn) hello() bool {
 		c.fatal(protocol.CodeBusy, "too many connections")
 		return false
 	}
+	c.helloDone()
+	c.ws.SetReadLimit(int64(c.h.o.Limits.MaxMessageBytes))
 	if old != nil {
 		go old.shutdownWithError(protocol.CodeReplaced, "the device connected again")
 	}
@@ -172,8 +168,12 @@ func (c *conn) welcome() (protocol.Welcome, error) {
 			u = []int{}
 		}
 		slices.Sort(u)
+		app := ""
+		if mi, ok := lookupModel(o.Models, j.Model); ok {
+			app = mi.App
+		}
 		w.Jobs = append(w.Jobs, protocol.JobState{
-			JobID: j.ID, BookID: j.BookID, Model: j.Model, Voice: j.Voice, Status: string(j.Status),
+			JobID: j.ID, BookID: j.BookID, Model: j.Model, App: app, Voice: j.Voice, Status: string(j.Status),
 			Done: j.Done, Total: j.Total, UndeliveredChapters: u,
 		})
 	}
@@ -389,4 +389,14 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n]
+}
+
+// lookupModel finds a registered model by id.
+func lookupModel(m Models, id string) (engine.ModelInfo, bool) {
+	for _, mi := range m.Models() {
+		if mi.ID == id {
+			return mi, true
+		}
+	}
+	return engine.ModelInfo{}, false
 }

@@ -37,9 +37,9 @@ case "$cmd" in
           mkdir -p out
           MSYS_NO_PATHCONV=1 compose run --rm --no-deps -v "$(pwd -W 2>/dev/null || pwd)/out:/out" -w /out server say "$@" ;;
   device) compose exec -T server abook-voice device "$@" ;;   # add <name> | list | remove <id> (stack must be up)
-  client) # -f book.txt (put it in ./out) -token <t> [-m kokoro] [-v af_heart]; audio lands in ./out/<book>/; text is never printed
+  client) # -f book.txt (put it in ./out), ABV_TOKEN=<t> in the env [-m kokoro] [-v af_heart]; audio lands in ./out/<book>/; text is never printed
           mkdir -p out
-          MSYS_NO_PATHCONV=1 compose run --rm --no-deps -v "$(pwd -W 2>/dev/null || pwd)/out:/out" -w /out server client -url ws://server:7878/v1/ws "$@" ;;
+          MSYS_NO_PATHCONV=1 compose run --rm --no-deps -e ABV_TOKEN -v "$(pwd -W 2>/dev/null || pwd)/out:/out" -w /out server client -url ws://server:7878/v1/ws "$@" ;;
   health) curl -fsS "http://127.0.0.1:7878/healthz"; echo ;;
   help|*)
     cat <<'EOF'
@@ -53,7 +53,7 @@ usage: ./dev.sh <command>
   models [list|fetch|verify] [id...]             manage voice models in the models volume
   say [-m kokoro] [-v af_heart] -f f.txt | -- "text"  synthesize to ./out/ (WAV; put book text in a file in ./out)
   device add <name> | list | remove <id>         device tokens (until pairing in S7; stack must be up)
-  client -f book.txt -token <t> [-m kokoro]      reference client: submit ./out/book.txt, audio in ./out/<book>/
+  client -f book.txt [-m kokoro] (ABV_TOKEN=..)  reference client: submit ./out/book.txt, audio in ./out/<book>/
 EOF
     ;;
 esac

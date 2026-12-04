@@ -21,6 +21,10 @@ const (
 
 // ownedJob loads a job of this device, or reports not_found.
 func (c *conn) ownedJob(jobID string) (store.Job, bool) {
+	if !validID(jobID) { // a NUL or oversized id would only make Postgres fail
+		c.sendError(protocol.CodeNotFound, "unknown job", "")
+		return store.Job{}, false
+	}
 	j, err := c.h.o.Store.GetJob(c.ctx, jobID)
 	if err == nil && j.DeviceID == c.device.ID {
 		c.h.noteJob(j.ID, c.device.ID)
@@ -121,31 +125,13 @@ func (c *conn) answerKnownJob(j store.Job) {
 	}
 }
 
-// uploadFor returns this connection's upload state of an open job.
-func (c *conn) uploadFor(j store.Job) *upload {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	u := c.uploads[j.ID]
-	if u == nil {
-		u = &upload{chapterCount: j.ChapterCount, seen: map[int]bool{}}
-		c.uploads[j.ID] = u
-	}
-	return u
-}
-
-func (c *conn) dropUpload(jobID string) {
-	c.mu.Lock()
-	delete(c.uploads, jobID)
-	c.mu.Unlock()
-}
-
 // rejectJob cancels a job whose upload broke the rules; its text goes with it.
 func (c *conn) rejectJob(jobID, reason string) {
-	c.dropUpload(jobID)
 	if err := c.h.o.Store.CancelJob(c.ctx, jobID); err != nil {
 		c.internal("cancel job", jobID, err)
 		return
 	}
+	c.h.forgetJob(jobID)
 	c.log.Warn("job rejected", "job", jobID, "reason", reason)
 	c.sendError(protocol.CodeInvalidJob, reason, jobID)
 }
@@ -159,23 +145,29 @@ func (c *conn) onJobChapter(m protocol.JobChapter) {
 		return // already closed or cancelled: a resend after reconnect
 	}
 	lim := c.h.o.Limits
-	u := c.uploadFor(j)
-	if m.Chapter < 0 || m.Chapter >= u.chapterCount {
-		c.rejectJob(j.ID, fmt.Sprintf("chapter %d is outside 0..%d", m.Chapter, u.chapterCount-1))
+	if m.Chapter < 0 || m.Chapter >= j.ChapterCount {
+		c.rejectJob(j.ID, fmt.Sprintf("chapter %d is outside 0..%d", m.Chapter, j.ChapterCount-1))
 		return
 	}
 	if err := protocol.ValidateChapter(m.Sentences, lim.MaxSentenceChars); err != nil {
 		c.rejectJob(j.ID, fmt.Sprintf("chapter %d: %v", m.Chapter, err))
 		return
 	}
-	c.mu.Lock()
-	if !u.seen[m.Chapter] {
-		u.seen[m.Chapter] = true
-		u.sentences += len(m.Sentences)
+	// The limit counts what is stored, so neither a reconnect nor a resend
+	// resets it; the store never grows a chapter that already has sentences.
+	chs, err := c.h.o.Store.ListChapters(c.ctx, j.ID)
+	if err != nil {
+		c.internal("list chapters", j.ID, err)
+		return
 	}
-	over := u.sentences > lim.MaxJobSentences
-	c.mu.Unlock()
-	if over {
+	stored := 0
+	for _, ch := range chs {
+		if ch.Idx == m.Chapter && ch.SentenceCount > 0 {
+			return // a resend
+		}
+		stored += ch.SentenceCount
+	}
+	if stored+len(m.Sentences) > lim.MaxJobSentences {
 		c.rejectJob(j.ID, fmt.Sprintf("more than %d sentences", lim.MaxJobSentences))
 		return
 	}
@@ -206,8 +198,7 @@ func (c *conn) onJobClose(m protocol.JobClose) {
 		c.internal("close job", m.JobID, err)
 		return
 	}
-	c.dropUpload(j.ID)
-	if j.Total > c.h.o.Limits.MaxJobSentences { // chapters stored on earlier connections
+	if j.Total > c.h.o.Limits.MaxJobSentences { // a second safety net: the count is exact here
 		c.rejectJob(j.ID, fmt.Sprintf("more than %d sentences", c.h.o.Limits.MaxJobSentences))
 		return
 	}
@@ -220,7 +211,12 @@ func (c *conn) onJobClose(m protocol.JobClose) {
 }
 
 func (c *conn) onChapterAck(m protocol.ChapterAck) {
-	if _, ok := c.ownedJob(m.JobID); !ok {
+	j, ok := c.ownedJob(m.JobID)
+	if !ok {
+		return
+	}
+	if m.Chapter < 0 || m.Chapter >= j.ChapterCount {
+		c.sendError(protocol.CodeNotFound, "unknown chapter", m.JobID)
 		return
 	}
 	ok, err := c.h.o.Store.MarkChapterDelivered(c.ctx, m.JobID, m.Chapter)
@@ -245,7 +241,7 @@ func (c *conn) onJobCancel(m protocol.JobCancel) {
 		c.internal("cancel job", m.JobID, err)
 		return
 	}
-	c.dropUpload(m.JobID)
+	c.h.forgetJob(m.JobID)
 	c.mu.Lock()
 	for r := range c.inFlight {
 		if r.job == m.JobID {
@@ -259,7 +255,12 @@ func (c *conn) onJobCancel(m protocol.JobCancel) {
 }
 
 func (c *conn) onJobPriority(m protocol.JobPriority) {
-	if _, ok := c.ownedJob(m.JobID); !ok {
+	j, ok := c.ownedJob(m.JobID)
+	if !ok {
+		return
+	}
+	if m.Chapter < 0 || m.Chapter >= j.ChapterCount {
+		c.sendError(protocol.CodeNotFound, "unknown chapter", m.JobID)
 		return
 	}
 	p, err := protocol.ParsePriority(m.Priority)

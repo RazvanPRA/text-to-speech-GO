@@ -27,7 +27,7 @@ var samples = []Message{
 		}}},
 		Jobs: []JobState{{
 			JobID: "8c1f6a52-0d7e-4b8e-9a51-3c2b1e0f4d6a", BookID: "1b4e28ba-2fa1-11d2-883f-0016d3cca427",
-			Model: "kokoro-v1_0-int8", Voice: "af_heart", Status: "queued", Done: 120, Total: 300,
+			Model: "kokoro-v1_0-int8", App: "kokoro", Voice: "af_heart", Status: "queued", Done: 120, Total: 300,
 			UndeliveredChapters: []int{0, 1},
 		}},
 	},

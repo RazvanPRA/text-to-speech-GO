@@ -199,6 +199,13 @@ func (s *Store) AddChapter(ctx context.Context, jobID string, chapter int, sente
 		if j.Status != string(store.JobOpen) {
 			return store.ErrJobNotOpen
 		}
+		// A stored chapter never grows: a resend with more sentences cannot
+		// slip text past the per-job limit the hub checks.
+		if c, err := q.GetChapter(ctx, dbq.GetChapterParams{JobID: jobID, Idx: ch}); err == nil && c.SentenceCount > 0 {
+			return nil
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		if err := q.InsertChapter(ctx, dbq.InsertChapterParams{JobID: jobID, Idx: ch}); err != nil {
 			return err
 		}

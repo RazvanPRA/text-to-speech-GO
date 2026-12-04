@@ -57,9 +57,10 @@ token=$(compose exec -T server abook-voice device add "e2e $stamp" | awk '/^toke
 [ -n "$token" ] || { echo "no token" >&2; exit 1; }
 
 run_client() { # $1: container name, $2: log file
-  MSYS_NO_PATHCONV=1 compose run --rm -T --no-deps --name "$1" \
+  # The token travels in the environment, not on a command line (ps).
+  MSYS_NO_PATHCONV=1 ABV_TOKEN="$token" compose run --rm -T --no-deps --name "$1" -e ABV_TOKEN \
     -v "$(hostpath)/out:/out" -w /out server \
-    client -url ws://server:7878/v1/ws -token "$token" -f "/out/e2e-$stamp/book.txt" \
+    client -url ws://server:7878/v1/ws -f "/out/e2e-$stamp/book.txt" \
     -o "/out/e2e-$stamp/got" -book-id "$book_id" -m fake -v fake-a -timeout 10m > "$2" 2>&1
 }
 

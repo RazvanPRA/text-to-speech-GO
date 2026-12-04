@@ -23,7 +23,7 @@ import (
 func runClient(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("client", flag.ContinueOnError)
 	url := fs.String("url", "ws://127.0.0.1:7878/v1/ws", "server WebSocket URL")
-	token := fs.String("token", "", "device token (or ABV_TOKEN); from `abook-voice device add`")
+	token := fs.String("token", "", "device token from `abook-voice device add`; prefer the ABV_TOKEN env var (a flag shows in ps)")
 	file := fs.String("f", "", "book text file")
 	outDir := fs.String("o", "out", "output folder")
 	bookID := fs.String("book-id", "", "book id (default: the file name)")

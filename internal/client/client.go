@@ -345,8 +345,14 @@ func (c *session) onFrame(data []byte) error {
 		return fmt.Errorf("%w: frame outside its chapter", ErrFatal)
 	}
 	texts := r.o.Chapters[c.cur.chapter]
-	if int(f.Idx) >= len(texts) || store.TextSHA1(texts[f.Idx]) != f.TextSHA1 {
-		return fmt.Errorf("%w: chapter %d sentence %d: textSha1 does not match the text sent", ErrFatal, f.Chapter, f.Idx)
+	if int(f.Idx) >= len(texts) {
+		return fmt.Errorf("%w: chapter %d has no sentence %d", ErrFatal, f.Chapter, f.Idx)
+	}
+	if store.TextSHA1(texts[f.Idx]) != f.TextSHA1 { // the texts differ: skip it, the chapter is still acked
+		r.o.Log.Warn("textSha1 mismatch, frame skipped", "chapter", f.Chapter, "idx", f.Idx)
+		c.cur.items++
+		r.res.Errors++
+		return nil
 	}
 	ext := ".m4a"
 	if f.Format == protocol.FormatPCM16 {
@@ -458,16 +464,22 @@ func syncDir(dir string) error {
 	return nil
 }
 
-// safe mirrors AudioCache.safe: anything outside [A-Za-z0-9_-] becomes '_'.
+// safe mirrors AudioCache.safe (a Kotlin Regex over UTF-16): every UTF-16
+// unit outside [A-Za-z0-9_-] becomes '_', so a character beyond the BMP
+// gives two.
 func safe(s string) string {
-	b := []byte(s)
-	for i, ch := range b {
-		ok := ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-'
-		if !ok {
-			b[i] = '_'
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+			b.WriteRune(r)
+		case r >= 0x10000:
+			b.WriteString("__")
+		default:
+			b.WriteByte('_')
 		}
 	}
-	return string(b)
+	return b.String()
 }
 
 func newUUID() string {

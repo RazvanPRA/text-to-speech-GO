@@ -15,6 +15,7 @@ var deliveryCases = []struct {
 	{"DeliveryCountActiveJobs", testCountActiveJobs},
 	{"DeliverySkipsCancelledJobs", testUndeliveredSkipsCancelled},
 	{"DeliveryFailedChapterKeepsJobUntilAcked", testFailedChapterKept},
+	{"StoredChapterNeverGrows", testStoredChapterNeverGrows},
 }
 
 // deviceJob creates and closes a job of device d with one chapter per
@@ -172,5 +173,28 @@ func testFailedChapterKept(t *testing.T, s store.Store) {
 	}
 	if n, err := s.DeleteJobsBefore(ctx, time.Now().Add(time.Hour)); err != nil || n != 1 {
 		t.Fatalf("acked job kept: %d %v", n, err)
+	}
+}
+
+func testStoredChapterNeverGrows(t *testing.T, s store.Store) {
+	_, _, err := s.CreateJob(ctx, newJob("job-1", ""))
+	must(t, err)
+	must(t, s.AddChapter(ctx, "job-1", 0, sentences("one.")))
+	must(t, s.AddChapter(ctx, "job-1", 0, sentences("one.", "smuggled.", "more.")))
+	chs, err := s.ListChapters(ctx, "job-1")
+	must(t, err)
+	if len(chs) != 1 || chs[0].SentenceCount != 1 {
+		t.Fatalf("resend grew the chapter: %+v", chs)
+	}
+	ss, _ := s.ChapterSentences(ctx, "job-1", 0)
+	if len(ss) != 1 {
+		t.Fatalf("sentences %d", len(ss))
+	}
+	// An empty chapter can still be filled once.
+	must(t, s.AddChapter(ctx, "job-1", 1, nil))
+	must(t, s.AddChapter(ctx, "job-1", 1, sentences("late.")))
+	ss, _ = s.ChapterSentences(ctx, "job-1", 1)
+	if len(ss) != 1 {
+		t.Fatalf("empty chapter not filled: %d", len(ss))
 	}
 }

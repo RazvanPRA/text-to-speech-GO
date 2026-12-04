@@ -43,3 +43,17 @@ func TestReadBookLimitsNeverQuoteText(t *testing.T) {
 		}
 	}
 }
+
+func TestSafeMatchesAudioCache(t *testing.T) {
+	cases := map[string]string{
+		"1b4e28ba-2fa1-11d2-883f-0016d3cca427": "1b4e28ba-2fa1-11d2-883f-0016d3cca427",
+		"a/b..c":                               "a_b__c",
+		"ăb":                                   "_b",  // one UTF-16 unit
+		"😀x":                                   "__x", // a surrogate pair
+	}
+	for in, want := range cases {
+		if got := safe(in); got != want {
+			t.Errorf("safe(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

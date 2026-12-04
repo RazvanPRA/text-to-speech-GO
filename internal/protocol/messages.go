@@ -129,6 +129,7 @@ type JobState struct {
 	JobID               string `json:"jobId"`
 	BookID              string `json:"bookId"`
 	Model               string `json:"model"`
+	App                 string `json:"app,omitempty"` // the model's app name, if it is loaded: with voice, the cache folder
 	Voice               string `json:"voice"`
 	Status              string `json:"status"`
 	Done                int    `json:"done"`

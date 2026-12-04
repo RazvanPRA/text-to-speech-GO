@@ -194,6 +194,9 @@ func (s *Store) AddChapter(_ context.Context, jobID string, chapter int, in []st
 		return store.ErrJobNotOpen
 	}
 	k := chapterKey{jobID, chapter}
+	if c, ok := s.chapters[k]; ok && c.SentenceCount > 0 {
+		return nil // a stored chapter never grows
+	}
 	if _, ok := s.chapters[k]; !ok {
 		s.chapters[k] = store.Chapter{JobID: jobID, Idx: chapter, Status: store.ChapterPending}
 		s.sentences[k] = map[int]*sentence{}
