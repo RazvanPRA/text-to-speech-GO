@@ -64,6 +64,15 @@ type ModelsLoaded struct {
 	LoadedAt   time.Time
 }
 
+type Pairing struct {
+	ID        string
+	CodeHash  []byte
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	Failures  int32
+	DeviceID  *string
+}
+
 type Sentence struct {
 	JobID      string
 	Chapter    int32

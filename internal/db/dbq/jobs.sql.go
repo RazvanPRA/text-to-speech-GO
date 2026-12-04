@@ -224,6 +224,17 @@ func (q *Queries) CountActiveJobs(ctx context.Context, deviceID *string) (int32,
 	return column_1, err
 }
 
+const countJobsLastHour = `-- name: CountJobsLastHour :one
+SELECT count(*)::integer FROM jobs WHERE device_id = $1 AND created_at > now() - interval '1 hour'
+`
+
+func (q *Queries) CountJobsLastHour(ctx context.Context, deviceID *string) (int32, error) {
+	row := q.db.QueryRow(ctx, countJobsLastHour, deviceID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const finishJob = `-- name: FinishJob :execrows
 UPDATE jobs SET status = 'done', updated_at = now() WHERE id = $1 AND status = 'queued'
 `
@@ -427,6 +438,18 @@ func (q *Queries) ListJobsByDevice(ctx context.Context, deviceID *string) ([]Job
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockDevice = `-- name: LockDevice :one
+SELECT id FROM devices WHERE id = $1 FOR UPDATE
+`
+
+// Serializes job creation per device, so the quota checks below cannot race.
+func (q *Queries) LockDevice(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, lockDevice, id)
+	var id_2 string
+	err := row.Scan(&id_2)
+	return id_2, err
 }
 
 const lockJob = `-- name: LockJob :one

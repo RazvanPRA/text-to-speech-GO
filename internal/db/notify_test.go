@@ -122,3 +122,33 @@ func TestListenerReconnectFindsLockTaken(t *testing.T) {
 		t.Fatal("run did not stop after losing the lock")
 	}
 }
+
+// Any number of servers may listen on the devices channel: it takes no lock.
+func TestDevicesChannelMatchesQuery(t *testing.T) {
+	pool := dbtest.New(t, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	listeners := make([]*db.Listener, 2)
+	wakes := make([]chan struct{}, 2)
+	var running sync.WaitGroup
+	for i := range listeners {
+		l := &db.Listener{Pool: pool, Channel: db.DevicesChannel}
+		if err := l.Connect(ctx); err != nil {
+			t.Fatal(err)
+		}
+		listeners[i], wakes[i] = l, make(chan struct{}, 4)
+		running.Add(1)
+		go func() { defer running.Done(); _ = l.Run(ctx, func() { wakes[i] <- struct{}{} }) }()
+	}
+	if err := dbq.New(pool).NotifyDevices(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range wakes {
+		waitWake(t, w, "NotifyDevices")
+	}
+	cancel()
+	running.Wait() // Close only once Run has returned: a pgx conn is not shared
+	for _, l := range listeners {
+		l.Close()
+	}
+}

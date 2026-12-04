@@ -24,6 +24,12 @@ var (
 	ErrInvalidText = errors.New("invalid sentence text")
 	// ErrInvalidPriority rejects a priority outside now..prepare.
 	ErrInvalidPriority = errors.New("invalid priority")
+	// ErrTooManyJobs: the device already has Quota.MaxActive open or queued jobs.
+	ErrTooManyJobs = errors.New("too many active jobs")
+	// ErrJobRate: the device created Quota.MaxPerHour jobs in the last hour.
+	ErrJobRate = errors.New("too many jobs created")
+	// ErrBadCode: no live pairing matches the code (wrong, expired, used or burned).
+	ErrBadCode = errors.New("bad pairing code")
 )
 
 // Priority orders work: lower runs first.
@@ -95,6 +101,32 @@ type NewJob struct {
 	Lang         string
 	Priority     Priority
 	ChapterCount int
+	// Quota is checked atomically with the insert, only when a job is
+	// actually created for a device (a known id skips it).
+	Quota Quota
+}
+
+// Quota bounds job creation per device. Zero fields mean no limit.
+type Quota struct {
+	MaxActive  int // open or queued jobs
+	MaxPerHour int // jobs created in the last hour, whatever became of them
+}
+
+// Pairing is one pending (or used) pairing code. Only its hash is stored.
+type Pairing struct {
+	ID        string
+	ExpiresAt time.Time
+	Failures  int
+	DeviceID  string // set once the code was redeemed
+}
+
+// PairRedeem is one attempt to exchange a pairing code for a device.
+type PairRedeem struct {
+	CodeHash    []byte
+	Name        string // the new device's name
+	TokenHash   []byte // the new device's token hash
+	MaxFailures int    // wrong codes, in total, that burn the pairing
+	Now         time.Time
 }
 
 // Chapter is the unit of delivery.
@@ -203,13 +235,29 @@ type DeviceStore interface {
 	DeviceByTokenHash(ctx context.Context, tokenHash []byte) (Device, error)
 	TouchDevice(ctx context.Context, id string) error
 	ListDevices(ctx context.Context) ([]Device, error)
+	// DeleteDevice removes a device and its jobs. pgstore also notifies
+	// db.DevicesChannel, so every server drops the device's connection.
 	DeleteDevice(ctx context.Context, id string) error
+	DeviceByID(ctx context.Context, id string) (Device, error)
+
+	// CreatePairing stores a new code (by hash) and deletes every other
+	// pairing, so at most one code is live.
+	CreatePairing(ctx context.Context, codeHash []byte, expiresAt time.Time) (id string, err error)
+	// RedeemPairing atomically checks the code against the live pairing.
+	// A match creates the device and marks the pairing used. A miss counts a
+	// failure (the pairing is burned at MaxFailures) and returns ErrBadCode,
+	// as does the absence of a live pairing.
+	RedeemPairing(ctx context.Context, r PairRedeem) (Device, error)
+	GetPairing(ctx context.Context, id string) (Pairing, error)
+	DeletePairing(ctx context.Context, id string) error
 }
 
 // JobStore persists jobs, chapters and sentences.
 type JobStore interface {
 	// CreateJob is idempotent: an existing id returns that job and created=false.
 	// An existing id that belongs to another device returns ErrConflict.
+	// A new job for a device is checked against j.Quota in the same
+	// transaction: ErrTooManyJobs or ErrJobRate, and nothing is created.
 	// Callers (the hub) must only pass job ids owned by the authenticated device
 	// to the other methods: the store does not re-check ownership.
 	CreateJob(ctx context.Context, j NewJob) (job Job, created bool, err error)

@@ -3,6 +3,7 @@ package pgstore
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"time"
 
@@ -103,9 +104,96 @@ func (s *Store) ListDevices(ctx context.Context) ([]store.Device, error) {
 	return out, nil
 }
 
-// DeleteDevice implements store.DeviceStore.
+// DeleteDevice implements store.DeviceStore. The NOTIFY is delivered on
+// commit, so servers in other processes drop the device's connection.
 func (s *Store) DeleteDevice(ctx context.Context, id string) error {
-	n, err := s.q.DeleteDevice(ctx, id)
+	return s.tx(ctx, func(q *dbq.Queries) error {
+		n, err := q.DeleteDevice(ctx, id)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return store.ErrNotFound
+		}
+		return q.NotifyDevices(ctx)
+	})
+}
+
+// DeviceByID implements store.DeviceStore.
+func (s *Store) DeviceByID(ctx context.Context, id string) (store.Device, error) {
+	d, err := s.q.DeviceByID(ctx, id)
+	if err != nil {
+		return store.Device{}, notFound(err)
+	}
+	return toDevice(d), nil
+}
+
+// ---- pairing ----
+
+// CreatePairing implements store.DeviceStore.
+func (s *Store) CreatePairing(ctx context.Context, codeHash []byte, expiresAt time.Time) (string, error) {
+	var id string
+	err := s.tx(ctx, func(q *dbq.Queries) error {
+		if err := q.DeleteAllPairings(ctx); err != nil {
+			return err
+		}
+		var err error
+		id, err = q.InsertPairing(ctx, dbq.InsertPairingParams{CodeHash: codeHash, ExpiresAt: expiresAt})
+		return err
+	})
+	return id, err
+}
+
+// RedeemPairing implements store.DeviceStore. A wrong code must still
+// commit its failure count, so the miss is reported after the transaction.
+func (s *Store) RedeemPairing(ctx context.Context, r store.PairRedeem) (store.Device, error) {
+	var d store.Device
+	miss := false
+	err := s.tx(ctx, func(q *dbq.Queries) error {
+		p, err := q.LockLivePairing(ctx, dbq.LockLivePairingParams{Now: r.Now, MaxFailures: int32(r.MaxFailures)}) //nolint:gosec // small config value
+		if errors.Is(err, pgx.ErrNoRows) {
+			miss = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if subtle.ConstantTimeCompare(p.CodeHash, r.CodeHash) != 1 {
+			miss = true
+			return q.CountPairingFailure(ctx, p.ID)
+		}
+		row, err := q.CreateDevice(ctx, dbq.CreateDeviceParams{Name: r.Name, TokenHash: r.TokenHash})
+		if err != nil {
+			return mapPgErr(err)
+		}
+		d = toDevice(row)
+		return q.UsePairing(ctx, dbq.UsePairingParams{ID: p.ID, DeviceID: &d.ID})
+	})
+	if err != nil {
+		return store.Device{}, err
+	}
+	if miss {
+		return store.Device{}, store.ErrBadCode
+	}
+	return d, nil
+}
+
+// GetPairing implements store.DeviceStore.
+func (s *Store) GetPairing(ctx context.Context, id string) (store.Pairing, error) {
+	p, err := s.q.GetPairing(ctx, id)
+	if err != nil {
+		return store.Pairing{}, notFound(err)
+	}
+	out := store.Pairing{ID: p.ID, ExpiresAt: p.ExpiresAt, Failures: int(p.Failures)}
+	if p.DeviceID != nil {
+		out.DeviceID = *p.DeviceID
+	}
+	return out, nil
+}
+
+// DeletePairing implements store.DeviceStore.
+func (s *Store) DeletePairing(ctx context.Context, id string) error {
+	n, err := s.q.DeletePairing(ctx, id)
 	if err == nil && n == 0 {
 		return store.ErrNotFound
 	}
@@ -147,26 +235,75 @@ func optString(s string) *string {
 	return &s
 }
 
-// CreateJob implements store.JobStore.
+// CreateJob implements store.JobStore. For a device, the device row is
+// locked first, so two connections of one device cannot both pass the quota.
 func (s *Store) CreateJob(ctx context.Context, nj store.NewJob) (store.Job, bool, error) {
-	j, err := s.q.InsertJob(ctx, dbq.InsertJobParams{
-		ID: nj.ID, DeviceID: optString(nj.DeviceID), BookID: nj.BookID, Model: nj.Model,
-		Voice: nj.Voice, Lang: nj.Lang, Priority: int16(nj.Priority), ChapterCount: int32(nj.ChapterCount), //nolint:gosec // bounded by protocol limits
+	var (
+		out     store.Job
+		created bool
+	)
+	err := s.tx(ctx, func(q *dbq.Queries) error {
+		if nj.DeviceID != "" {
+			if _, err := q.LockDevice(ctx, nj.DeviceID); err != nil {
+				return notFound(err)
+			}
+		}
+		existing, err := q.GetJob(ctx, nj.ID)
+		if err == nil {
+			if toJob(existing).DeviceID != nj.DeviceID {
+				return store.ErrConflict
+			}
+			out = toJob(existing)
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if nj.DeviceID != "" {
+			if err := checkQuota(ctx, q, nj.DeviceID, nj.Quota); err != nil {
+				return err
+			}
+		}
+		j, err := q.InsertJob(ctx, dbq.InsertJobParams{
+			ID: nj.ID, DeviceID: optString(nj.DeviceID), BookID: nj.BookID, Model: nj.Model,
+			Voice: nj.Voice, Lang: nj.Lang, Priority: int16(nj.Priority), ChapterCount: int32(nj.ChapterCount), //nolint:gosec // bounded by protocol limits
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Another device (or an unbound job) took the id in the meantime.
+			return store.ErrConflict
+		}
+		if err != nil {
+			return mapPgErr(err)
+		}
+		out, created = toJob(j), true
+		return nil
 	})
-	if err == nil {
-		return toJob(j), true, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return store.Job{}, false, mapPgErr(err)
-	}
-	existing, err := s.GetJob(ctx, nj.ID)
 	if err != nil {
 		return store.Job{}, false, err
 	}
-	if existing.DeviceID != nj.DeviceID {
-		return store.Job{}, false, store.ErrConflict
+	return out, created, nil
+}
+
+func checkQuota(ctx context.Context, q *dbq.Queries, deviceID string, quota store.Quota) error {
+	if quota.MaxActive > 0 {
+		n, err := q.CountActiveJobs(ctx, &deviceID)
+		if err != nil {
+			return err
+		}
+		if int(n) >= quota.MaxActive {
+			return store.ErrTooManyJobs
+		}
 	}
-	return existing, false, nil
+	if quota.MaxPerHour > 0 {
+		n, err := q.CountJobsLastHour(ctx, &deviceID)
+		if err != nil {
+			return err
+		}
+		if int(n) >= quota.MaxPerHour {
+			return store.ErrJobRate
+		}
+	}
+	return nil
 }
 
 // GetJob implements store.JobStore.

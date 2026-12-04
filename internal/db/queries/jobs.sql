@@ -110,3 +110,10 @@ ORDER BY c.ready_at, c.job_id, c.idx;
 
 -- name: CountActiveJobs :one
 SELECT count(*)::integer FROM jobs WHERE device_id = $1 AND status IN ('open', 'queued');
+
+-- name: LockDevice :one
+-- Serializes job creation per device, so the quota checks below cannot race.
+SELECT id FROM devices WHERE id = $1 FOR UPDATE;
+
+-- name: CountJobsLastHour :one
+SELECT count(*)::integer FROM jobs WHERE device_id = $1 AND created_at > now() - interval '1 hour';

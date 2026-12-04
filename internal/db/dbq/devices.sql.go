@@ -7,7 +7,17 @@ package dbq
 
 import (
 	"context"
+	"time"
 )
+
+const countPairingFailure = `-- name: CountPairingFailure :exec
+UPDATE pairings SET failures = failures + 1 WHERE id = $1
+`
+
+func (q *Queries) CountPairingFailure(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, countPairingFailure, id)
+	return err
+}
 
 const createDevice = `-- name: CreateDevice :one
 INSERT INTO devices (name, token_hash) VALUES ($1, $2)
@@ -32,6 +42,15 @@ func (q *Queries) CreateDevice(ctx context.Context, arg CreateDeviceParams) (Dev
 	return i, err
 }
 
+const deleteAllPairings = `-- name: DeleteAllPairings :exec
+DELETE FROM pairings
+`
+
+func (q *Queries) DeleteAllPairings(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteAllPairings)
+	return err
+}
+
 const deleteDevice = `-- name: DeleteDevice :execrows
 DELETE FROM devices WHERE id = $1
 `
@@ -42,6 +61,35 @@ func (q *Queries) DeleteDevice(ctx context.Context, id string) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deletePairing = `-- name: DeletePairing :execrows
+DELETE FROM pairings WHERE id = $1
+`
+
+func (q *Queries) DeletePairing(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePairing, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deviceByID = `-- name: DeviceByID :one
+SELECT id, name, token_hash, created_at, last_seen_at FROM devices WHERE id = $1
+`
+
+func (q *Queries) DeviceByID(ctx context.Context, id string) (Device, error) {
+	row := q.db.QueryRow(ctx, deviceByID, id)
+	var i Device
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.TokenHash,
+		&i.CreatedAt,
+		&i.LastSeenAt,
+	)
+	return i, err
 }
 
 const deviceByTokenHash = `-- name: DeviceByTokenHash :one
@@ -59,6 +107,41 @@ func (q *Queries) DeviceByTokenHash(ctx context.Context, tokenHash []byte) (Devi
 		&i.LastSeenAt,
 	)
 	return i, err
+}
+
+const getPairing = `-- name: GetPairing :one
+SELECT id, code_hash, created_at, expires_at, failures, device_id FROM pairings WHERE id = $1
+`
+
+func (q *Queries) GetPairing(ctx context.Context, id string) (Pairing, error) {
+	row := q.db.QueryRow(ctx, getPairing, id)
+	var i Pairing
+	err := row.Scan(
+		&i.ID,
+		&i.CodeHash,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.Failures,
+		&i.DeviceID,
+	)
+	return i, err
+}
+
+const insertPairing = `-- name: InsertPairing :one
+INSERT INTO pairings (code_hash, expires_at) VALUES ($1, $2)
+RETURNING id
+`
+
+type InsertPairingParams struct {
+	CodeHash  []byte
+	ExpiresAt time.Time
+}
+
+func (q *Queries) InsertPairing(ctx context.Context, arg InsertPairingParams) (string, error) {
+	row := q.db.QueryRow(ctx, insertPairing, arg.CodeHash, arg.ExpiresAt)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const listDevices = `-- name: ListDevices :many
@@ -91,6 +174,45 @@ func (q *Queries) ListDevices(ctx context.Context) ([]Device, error) {
 	return items, nil
 }
 
+const lockLivePairing = `-- name: LockLivePairing :one
+SELECT id, code_hash, created_at, expires_at, failures, device_id FROM pairings
+WHERE device_id IS NULL AND expires_at > $1::timestamptz AND failures < $2::integer
+ORDER BY created_at DESC
+LIMIT 1
+FOR UPDATE
+`
+
+type LockLivePairingParams struct {
+	Now         time.Time
+	MaxFailures int32
+}
+
+// The pairing a code can still redeem: unused, not expired, not burned.
+func (q *Queries) LockLivePairing(ctx context.Context, arg LockLivePairingParams) (Pairing, error) {
+	row := q.db.QueryRow(ctx, lockLivePairing, arg.Now, arg.MaxFailures)
+	var i Pairing
+	err := row.Scan(
+		&i.ID,
+		&i.CodeHash,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.Failures,
+		&i.DeviceID,
+	)
+	return i, err
+}
+
+const notifyDevices = `-- name: NotifyDevices :exec
+SELECT pg_notify('abv_devices', '')
+`
+
+// Wakes every server's device listener (revocation). The channel name is
+// db.DevicesChannel; a test checks they agree.
+func (q *Queries) NotifyDevices(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, notifyDevices)
+	return err
+}
+
 const touchDevice = `-- name: TouchDevice :execrows
 UPDATE devices SET last_seen_at = now() WHERE id = $1
 `
@@ -101,4 +223,18 @@ func (q *Queries) TouchDevice(ctx context.Context, id string) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const usePairing = `-- name: UsePairing :exec
+UPDATE pairings SET device_id = $2 WHERE id = $1
+`
+
+type UsePairingParams struct {
+	ID       string
+	DeviceID *string
+}
+
+func (q *Queries) UsePairing(ctx context.Context, arg UsePairingParams) error {
+	_, err := q.db.Exec(ctx, usePairing, arg.ID, arg.DeviceID)
+	return err
 }

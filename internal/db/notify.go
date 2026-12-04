@@ -17,6 +17,11 @@ import (
 // written in queries/queue.sql (NotifyQueue); a test checks they agree.
 const QueueChannel = "abv_queue"
 
+// DevicesChannel is notified when a device is removed, so every server
+// re-checks its connected devices. The name is also written in
+// queries/devices.sql (NotifyDevices); a test checks they agree.
+const DevicesChannel = "abv_devices"
+
 // SchedulerLockKey is the session advisory lock held by the one process
 // that runs the queue workers ("abvs").
 const SchedulerLockKey int64 = 0x61627673

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"sort"
 	"sync"
@@ -40,7 +41,14 @@ type Store struct {
 	chapters  map[chapterKey]store.Chapter
 	sentences map[chapterKey]map[int]*sentence
 	cache     map[[32]byte]store.CacheEntry
+	pairings  map[string]*pairing
 	notify    func() // see OnNotify
+}
+
+type pairing struct {
+	store.Pairing
+	codeHash  []byte
+	createdAt time.Time
 }
 
 var _ store.Store = (*Store)(nil)
@@ -57,6 +65,7 @@ func New(now func() time.Time) *Store {
 		chapters:  map[chapterKey]store.Chapter{},
 		sentences: map[chapterKey]map[int]*sentence{},
 		cache:     map[[32]byte]store.CacheEntry{},
+		pairings:  map[string]*pairing{},
 	}
 }
 
@@ -136,6 +145,85 @@ func (s *Store) DeleteDevice(_ context.Context, id string) error {
 			s.deleteJobLocked(jid)
 		}
 	}
+	for pid, p := range s.pairings {
+		if p.DeviceID == id {
+			delete(s.pairings, pid)
+		}
+	}
+	return nil
+}
+
+// DeviceByID implements store.DeviceStore.
+func (s *Store) DeviceByID(_ context.Context, id string) (store.Device, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.devices[id]
+	if !ok {
+		return store.Device{}, store.ErrNotFound
+	}
+	return d, nil
+}
+
+// ---- pairing ----
+
+// CreatePairing implements store.DeviceStore.
+func (s *Store) CreatePairing(_ context.Context, codeHash []byte, expiresAt time.Time) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.pairings)
+	p := &pairing{Pairing: store.Pairing{ID: newID(), ExpiresAt: expiresAt}, codeHash: bytes.Clone(codeHash), createdAt: s.now()}
+	s.pairings[p.ID] = p
+	return p.ID, nil
+}
+
+// RedeemPairing implements store.DeviceStore.
+func (s *Store) RedeemPairing(_ context.Context, r store.PairRedeem) (store.Device, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var live *pairing
+	for _, p := range s.pairings {
+		if p.DeviceID == "" && p.ExpiresAt.After(r.Now) && p.Failures < r.MaxFailures &&
+			(live == nil || p.createdAt.After(live.createdAt)) {
+			live = p
+		}
+	}
+	if live == nil {
+		return store.Device{}, store.ErrBadCode
+	}
+	if subtle.ConstantTimeCompare(live.codeHash, r.CodeHash) != 1 {
+		live.Failures++
+		return store.Device{}, store.ErrBadCode
+	}
+	for _, d := range s.devices {
+		if bytes.Equal(d.TokenHash, r.TokenHash) {
+			return store.Device{}, store.ErrConflict
+		}
+	}
+	d := store.Device{ID: newID(), Name: r.Name, TokenHash: bytes.Clone(r.TokenHash), CreatedAt: s.now()}
+	s.devices[d.ID] = d
+	live.DeviceID = d.ID
+	return d, nil
+}
+
+// GetPairing implements store.DeviceStore.
+func (s *Store) GetPairing(_ context.Context, id string) (store.Pairing, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.pairings[id]
+	if !ok {
+		return store.Pairing{}, store.ErrNotFound
+	}
+	return p.Pairing, nil
+}
+
+// DeletePairing implements store.DeviceStore.
+func (s *Store) DeletePairing(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.pairings[id]; !ok {
+		return store.ErrNotFound
+	}
+	delete(s.pairings, id)
 	return nil
 }
 
@@ -151,12 +239,30 @@ func (s *Store) CreateJob(_ context.Context, nj store.NewJob) (store.Job, bool, 
 		}
 		return j, false, nil
 	}
+	t := s.now()
 	if nj.DeviceID != "" {
 		if _, ok := s.devices[nj.DeviceID]; !ok {
 			return store.Job{}, false, store.ErrNotFound
 		}
+		active, lastHour := 0, 0
+		for _, j := range s.jobs {
+			if j.DeviceID != nj.DeviceID {
+				continue
+			}
+			if j.Status == store.JobOpen || j.Status == store.JobQueued {
+				active++
+			}
+			if j.CreatedAt.After(t.Add(-time.Hour)) {
+				lastHour++
+			}
+		}
+		if q := nj.Quota; q.MaxActive > 0 && active >= q.MaxActive {
+			return store.Job{}, false, store.ErrTooManyJobs
+		}
+		if q := nj.Quota; q.MaxPerHour > 0 && lastHour >= q.MaxPerHour {
+			return store.Job{}, false, store.ErrJobRate
+		}
 	}
-	t := s.now()
 	j := store.Job{
 		ID: nj.ID, DeviceID: nj.DeviceID, BookID: nj.BookID, Model: nj.Model, Voice: nj.Voice,
 		Lang: nj.Lang, Priority: nj.Priority, Status: store.JobOpen, ChapterCount: nj.ChapterCount,

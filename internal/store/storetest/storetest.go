@@ -45,6 +45,7 @@ func Run(t *testing.T, newStore Factory) {
 	}
 	cases = append(cases, queueCases...)
 	cases = append(cases, deliveryCases...)
+	cases = append(cases, securityCases...)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			s := newStore(t)
