@@ -3,6 +3,8 @@ package db_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +27,10 @@ func TestListenerNotifyLockReconnect(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	l := &db.Listener{Pool: pool, Channel: db.QueueChannel, LockKey: db.SchedulerLockKey, MinBackoff: 20 * time.Millisecond}
+	var lockEvents []bool
+	var lockMu sync.Mutex
+	l := &db.Listener{Pool: pool, Channel: db.QueueChannel, LockKey: db.SchedulerLockKey, MinBackoff: 20 * time.Millisecond,
+		OnLock: func(held bool) { lockMu.Lock(); lockEvents = append(lockEvents, held); lockMu.Unlock() }}
 	if err := l.Connect(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -58,22 +63,27 @@ func TestListenerNotifyLockReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitWake(t, wake, "notify after reconnect")
+	lockMu.Lock()
+	if fmt.Sprint(lockEvents) != "[false true]" {
+		t.Fatalf("lock events %v", lockEvents)
+	}
+	lockMu.Unlock()
 
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	// The lock went with the connection.
+	// Run returned but still holds the lock until Close (the workers may
+	// still be finishing).
+	if err := other.Connect(context.Background()); !errors.Is(err, db.ErrLocked) {
+		t.Fatalf("lock released before Close: %v", err)
+	}
+	l.Close()
+	l.Close()
 	if err := other.Connect(context.Background()); err != nil {
 		t.Fatalf("lock after stop: %v", err)
 	}
-	_ = other.Run(ctxDone(), func() {}) // returns at once and closes the connection
-}
-
-func ctxDone() context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	return ctx
+	other.Close()
 }
 
 func TestListenerReconnectFindsLockTaken(t *testing.T) {
@@ -102,7 +112,7 @@ func TestListenerReconnectFindsLockTaken(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	go func() { _ = other.Run(ctx, func() {}) }()
+	defer other.Close()
 	select {
 	case err := <-done:
 		if !errors.Is(err, db.ErrLocked) {

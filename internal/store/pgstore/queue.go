@@ -109,11 +109,11 @@ func settle(ctx context.Context, q *dbq.Queries, jobID string, ch int32) (store.
 		}
 		out.ChapterSettled = n > 0
 	}
-	open, err := q.JobOpenWork(ctx, jobID)
+	open, err := q.JobHasOpenWork(ctx, jobID)
 	if err != nil {
 		return out, err
 	}
-	if open == 0 {
+	if !open {
 		n, err := q.FinishJob(ctx, jobID)
 		if err != nil {
 			return out, err

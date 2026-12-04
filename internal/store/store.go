@@ -270,6 +270,11 @@ type MaintenanceStore interface {
 	// DeleteJobsBefore removes cancelled, abandoned-open and done jobs last
 	// updated before t; a done job with an undelivered chapter is kept.
 	DeleteJobsBefore(ctx context.Context, t time.Time) (int64, error)
+	// ExpireIdle runs before DeleteJobsBefore with the same cut-off. A queued
+	// job idle since before t can never run (its model is gone): it is
+	// cancelled and its text purged. Ready chapters not acked since before t
+	// lose their text (their audio stays for a late ack).
+	ExpireIdle(ctx context.Context, t time.Time) (jobsCancelled, textPurged int64, err error)
 }
 
 // Store is everything the server persists.

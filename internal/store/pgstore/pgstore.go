@@ -435,3 +435,18 @@ func (s *Store) FinishJob(ctx context.Context, jobID string) (bool, error) {
 	n, err := s.q.FinishJob(ctx, jobID)
 	return n > 0, err
 }
+
+// ExpireIdle implements store.MaintenanceStore.
+func (s *Store) ExpireIdle(ctx context.Context, t time.Time) (int64, int64, error) {
+	var jobs, text int64
+	err := s.tx(ctx, func(q *dbq.Queries) error {
+		r, err := q.ExpireQueuedJobs(ctx, t)
+		if err != nil {
+			return err
+		}
+		n, err := q.PurgeStaleReadyText(ctx, &t)
+		jobs, text = r.Jobs, r.Sentences+n
+		return err
+	})
+	return jobs, text, err
+}

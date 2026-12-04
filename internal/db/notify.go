@@ -34,6 +34,10 @@ type Listener struct {
 	Log        *slog.Logger
 	MinBackoff time.Duration // first reconnect delay (default 500 ms)
 	MaxBackoff time.Duration // default 30 s
+	// OnLock, if set, is called with false when the connection (and so the
+	// lock) is lost, and with true once a reconnect holds it again. Workers
+	// must not claim while it is false: another server may take over.
+	OnLock func(held bool)
 
 	mu   sync.Mutex
 	conn *pgx.Conn
@@ -79,9 +83,9 @@ func (l *Listener) Connect(ctx context.Context) error {
 // (notifications sent while disconnected are lost). It reconnects with
 // backoff and returns nil when ctx ends, or ErrLocked when a reconnect finds
 // the lock taken by another server (the lock dies with the connection).
-// Connect must have succeeded first.
+// Connect must have succeeded first. The connection, and the lock, stay
+// open after Run returns: call Close once the workers have stopped.
 func (l *Listener) Run(ctx context.Context, wake func()) error {
-	defer l.close()
 	minB, maxB := l.MinBackoff, l.MaxBackoff
 	if minB <= 0 {
 		minB = 500 * time.Millisecond
@@ -105,7 +109,8 @@ func (l *Listener) Run(ctx context.Context, wake func()) error {
 				continue
 			}
 			l.logWarn("queue listener lost its connection", err)
-			l.close()
+			l.Close()
+			l.setLock(false)
 		}
 		select {
 		case <-ctx.Done():
@@ -123,11 +128,13 @@ func (l *Listener) Run(ctx context.Context, wake func()) error {
 			l.logWarn("queue listener reconnect failed", err)
 			continue
 		}
+		l.setLock(true)
 		wake()
 	}
 }
 
-func (l *Listener) close() {
+// Close closes the connection and releases the lock. Safe to call twice.
+func (l *Listener) Close() {
 	l.mu.Lock()
 	conn := l.conn
 	l.conn = nil
@@ -136,6 +143,12 @@ func (l *Listener) close() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = conn.Close(ctx)
+	}
+}
+
+func (l *Listener) setLock(held bool) {
+	if l.OnLock != nil {
+		l.OnLock(held)
 	}
 }
 

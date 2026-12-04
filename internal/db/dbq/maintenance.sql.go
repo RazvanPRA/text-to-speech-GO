@@ -30,6 +30,35 @@ func (q *Queries) DeleteJobsBefore(ctx context.Context, updatedAt time.Time) (in
 	return result.RowsAffected(), nil
 }
 
+const expireQueuedJobs = `-- name: ExpireQueuedJobs :one
+WITH expired AS (
+    UPDATE jobs SET status = 'cancelled', updated_at = now()
+    WHERE status = 'queued' AND updated_at < $1
+    RETURNING id
+), purged AS (
+    UPDATE sentences s
+    SET status = CASE WHEN s.status IN ('pending', 'synth') THEN 'cancelled' ELSE s.status END,
+        text = NULL
+    FROM expired e WHERE s.job_id = e.id
+    RETURNING 1
+)
+SELECT (SELECT count(*) FROM expired)::bigint AS jobs, (SELECT count(*) FROM purged)::bigint AS sentences
+`
+
+type ExpireQueuedJobsRow struct {
+	Jobs      int64
+	Sentences int64
+}
+
+// A queued job with no progress for the whole retention (its model was
+// removed, it can never run) is cancelled and loses its text.
+func (q *Queries) ExpireQueuedJobs(ctx context.Context, updatedAt time.Time) (ExpireQueuedJobsRow, error) {
+	row := q.db.QueryRow(ctx, expireQueuedJobs, updatedAt)
+	var i ExpireQueuedJobsRow
+	err := row.Scan(&i.Jobs, &i.Sentences)
+	return i, err
+}
+
 const purgeCancelledText = `-- name: PurgeCancelledText :execrows
 UPDATE sentences s SET text = NULL
 FROM jobs j
@@ -54,6 +83,23 @@ WHERE s.job_id = c.job_id AND s.chapter = c.idx
 // Safety net: text of delivered chapters must be gone.
 func (q *Queries) PurgeDeliveredText(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeDeliveredText)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const purgeStaleReadyText = `-- name: PurgeStaleReadyText :execrows
+UPDATE sentences s SET text = NULL
+FROM chapters c
+WHERE s.job_id = c.job_id AND s.chapter = c.idx
+  AND s.text IS NOT NULL AND c.status = 'ready' AND c.ready_at < $1
+`
+
+// A ready chapter never acked within the retention (the phone is gone) keeps
+// its audio for a late ack, but not its text.
+func (q *Queries) PurgeStaleReadyText(ctx context.Context, readyAt *time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeStaleReadyText, readyAt)
 	if err != nil {
 		return 0, err
 	}

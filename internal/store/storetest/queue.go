@@ -23,6 +23,8 @@ var queueCases = []struct {
 	{"QueueRecoverClaims", testQueueRecover},
 	{"QueueCloseEmpty", testQueueCloseEmpty},
 	{"QueueBoostErrors", testQueueBoostErrors},
+	{"ExpireIdle", testExpireIdle},
+	{"QueueClaimSkipsChapterWithoutPending", testQueueClaimSkipsChapterWithoutPending},
 }
 
 // qjob creates and closes a job of model with one chapter per element of
@@ -348,4 +350,43 @@ func testQueueBoostErrors(t *testing.T, s store.Store) {
 	if err := s.BoostChapter(ctx, "nope", 0, store.PriorityNow); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("unknown job: %v", err)
 	}
+}
+
+func testExpireIdle(t *testing.T, s store.Store) {
+	qjob(t, s, "stuck", "gone-model", store.PriorityPrepare, 2)
+	qjob(t, s, "ready", "kokoro", store.PriorityPrepare, 1)
+	complete(t, s, claim(t, s, "kokoro")) // chapter 0 of "ready" waits for an ack
+
+	if j, n, err := s.ExpireIdle(ctx, time.Now().Add(-time.Hour)); err != nil || j != 0 || n != 0 {
+		t.Fatalf("expired recent work: %d %d %v", j, n, err)
+	}
+	jobs, text, err := s.ExpireIdle(ctx, time.Now().Add(time.Hour))
+	must(t, err)
+	if jobs != 1 || text != 3 {
+		t.Fatalf("expired %d jobs, %d texts", jobs, text)
+	}
+	j, _ := s.GetJob(ctx, "stuck")
+	ss, _ := s.ChapterSentences(ctx, "stuck", 0)
+	if j.Status != store.JobCancelled || ss[0].HasText || ss[0].Status != "cancelled" {
+		t.Fatalf("stuck job %s, sentence %s text %v", j.Status, ss[0].Status, ss[0].HasText)
+	}
+	ss, _ = s.ChapterSentences(ctx, "ready", 0)
+	chs, _ := s.ListChapters(ctx, "ready")
+	if ss[0].HasText || ss[0].Status != "done" || chs[0].Status != store.ChapterReady {
+		t.Fatalf("stale ready chapter: %+v %s", ss[0].Status, chs[0].Status)
+	}
+	if ok, _ := s.MarkChapterDelivered(ctx, "ready", 0); !ok {
+		t.Fatal("a late ack must still work")
+	}
+}
+
+func testQueueClaimSkipsChapterWithoutPending(t *testing.T, s store.Store) {
+	qjob(t, s, "j", "kokoro", store.PriorityPrepare, 1, 2)
+	a := claim(t, s, "kokoro") // chapter 0 has no pending sentence left
+	b := claim(t, s, "kokoro")
+	c := claim(t, s, "kokoro")
+	if a.Chapter != 0 || b.Chapter != 1 || b.Idx != 0 || c.Chapter != 1 || c.Idx != 1 {
+		t.Fatalf("claims %v %v %v", a, b, c)
+	}
+	noClaim(t, s, "kokoro")
 }

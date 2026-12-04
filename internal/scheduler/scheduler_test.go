@@ -416,3 +416,34 @@ func TestLogsNeverContainText(t *testing.T) {
 		t.Fatalf("logs do not identify the sentence by sha1:\n%s", out)
 	}
 }
+
+func TestNoClaimsWhileLockLost(t *testing.T) {
+	e := newEnv(t, 1, Config{PollInterval: 5 * time.Millisecond}, nil)
+	e.s.SetLockHeld(false)
+	e.start(t)
+	job(t, e.st, "j", "fake-a", store.PriorityPrepare, 2)
+	time.Sleep(50 * time.Millisecond)
+	if e.model.total() != 0 {
+		t.Fatal("claimed without the lock")
+	}
+	e.s.SetLockHeld(true)
+	waitFor(t, "job after the lock came back", func() bool { return e.rec.finished("j") })
+}
+
+type panicky struct{ *recorder }
+
+func (p panicky) SentenceDone(Event) { panic("observer bug") }
+
+func TestPanicInObserverDoesNotStopWorkers(t *testing.T) {
+	e := newEnv(t, 1, Config{RetryBase: time.Millisecond, PollInterval: 5 * time.Millisecond}, nil)
+	e.s.Observer = panicky{e.rec}
+	e.start(t)
+	job(t, e.st, "j", "fake-a", store.PriorityPrepare, 3)
+	waitFor(t, "job despite panics", func() bool { return e.rec.finished("j") })
+	e.stop()
+	for _, s := range sentencesOf(t, e.st, "j", 0) {
+		if s.Status != "done" || s.Attempts != 1 {
+			t.Fatalf("sentence %+v", s.Status)
+		}
+	}
+}

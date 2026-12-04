@@ -20,3 +20,27 @@ WHERE j.updated_at < $1
   AND (j.status <> 'done' OR NOT EXISTS (
         SELECT 1 FROM chapters c
         WHERE c.job_id = j.id AND c.status IN ('pending', 'synth', 'ready')));
+
+-- name: ExpireQueuedJobs :one
+-- A queued job with no progress for the whole retention (its model was
+-- removed, it can never run) is cancelled and loses its text.
+WITH expired AS (
+    UPDATE jobs SET status = 'cancelled', updated_at = now()
+    WHERE status = 'queued' AND updated_at < $1
+    RETURNING id
+), purged AS (
+    UPDATE sentences s
+    SET status = CASE WHEN s.status IN ('pending', 'synth') THEN 'cancelled' ELSE s.status END,
+        text = NULL
+    FROM expired e WHERE s.job_id = e.id
+    RETURNING 1
+)
+SELECT (SELECT count(*) FROM expired)::bigint AS jobs, (SELECT count(*) FROM purged)::bigint AS sentences;
+
+-- name: PurgeStaleReadyText :execrows
+-- A ready chapter never acked within the retention (the phone is gone) keeps
+-- its audio for a late ack, but not its text.
+UPDATE sentences s SET text = NULL
+FROM chapters c
+WHERE s.job_id = c.job_id AND s.chapter = c.idx
+  AND s.text IS NOT NULL AND c.status = 'ready' AND c.ready_at < $1;

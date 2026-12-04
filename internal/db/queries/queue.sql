@@ -7,25 +7,44 @@
 -- name: ClaimNext :one
 -- The best pending sentence of a queued job of one model: the lowest
 -- effective priority (a chapter boost overrides the job's), then the oldest
--- job, then reading order.
-WITH next AS (
-    SELECT s.job_id, s.chapter, s.idx
-    FROM sentences s
-    JOIN chapters c ON c.job_id = s.job_id AND c.idx = s.chapter
-    JOIN jobs j ON j.id = s.job_id
-    WHERE s.status = 'pending'
-      AND (s.not_before IS NULL OR s.not_before <= now())
-      AND j.status = 'queued'
-      AND j.model = sqlc.arg(model)::text
-    ORDER BY coalesce(c.boost, j.priority), j.created_at, s.job_id, s.chapter, s.idx
+-- job, then reading order. Two steps keep it cheap on a 30k-sentence job:
+-- rank the few chapters that have claimable work, then take the lowest
+-- unlocked pending sentence of the first one that has one (the nested loop
+-- stops at the first hit, so only that sentence is locked).
+WITH best AS (
+    SELECT c.job_id, c.idx,
+           row_number() OVER (ORDER BY coalesce(c.boost, j.priority), j.created_at, c.job_id, c.idx) AS rank
+    FROM chapters c
+    JOIN jobs j ON j.id = c.job_id
+    WHERE j.status = 'queued' AND j.model = sqlc.arg(model)::text
+      AND c.status IN ('pending', 'synth')
+      AND EXISTS (
+          SELECT 1 FROM sentences p
+          WHERE p.job_id = c.job_id AND p.chapter = c.idx AND p.status = 'pending'
+            AND (p.not_before IS NULL OR p.not_before <= now()))
+    ORDER BY rank
+    LIMIT 16
+),
+next AS (
+    SELECT n.job_id, n.chapter, n.idx
+    FROM best b
+    CROSS JOIN LATERAL (
+        SELECT s.job_id, s.chapter, s.idx FROM sentences s
+        WHERE s.job_id = b.job_id AND s.chapter = b.idx AND s.status = 'pending'
+          AND (s.not_before IS NULL OR s.not_before <= now())
+        ORDER BY s.idx
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+    ) n
+    ORDER BY b.rank
     LIMIT 1
-    FOR UPDATE OF s SKIP LOCKED
 )
 UPDATE sentences s
 SET status = 'synth', claimed_at = now(), attempts = s.attempts + 1, not_before = NULL
 FROM next, jobs j
 WHERE s.job_id = next.job_id AND s.chapter = next.chapter AND s.idx = next.idx AND j.id = s.job_id
 RETURNING s.job_id, s.chapter, s.idx, s.attempts, s.text, s.text_sha1, j.model, j.voice, j.lang;
+
 
 -- name: CompleteClaimed :execrows
 UPDATE sentences
@@ -71,8 +90,8 @@ SELECT count(*) FILTER (WHERE status IN ('pending', 'synth'))::integer AS open,
        count(*) FILTER (WHERE status = 'done')::integer AS done
 FROM sentences WHERE job_id = $1 AND chapter = $2;
 
--- name: JobOpenWork :one
-SELECT count(*)::integer FROM sentences WHERE job_id = $1 AND status IN ('pending', 'synth');
+-- name: JobHasOpenWork :one
+SELECT EXISTS (SELECT 1 FROM sentences WHERE job_id = $1 AND status IN ('pending', 'synth'));
 
 -- name: SettleChapter :execrows
 -- A chapter with no work left: ready (to push), or failed when no sentence

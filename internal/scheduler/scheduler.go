@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RazvanPRA/text-to-speech-GO/internal/audio"
@@ -111,7 +112,19 @@ type Scheduler struct {
 	mu     sync.Mutex
 	signal chan struct{} // closed by Notify, then replaced
 
+	lockLost atomic.Bool // see SetLockHeld
+
 	abandonOnStop bool // tests: stop like a crash, without releasing claims
+}
+
+// SetLockHeld pauses claiming while the scheduler lock is lost (false) and
+// resumes it (true). Sentences already claimed finish normally. Connect it to
+// db.Listener.OnLock.
+func (s *Scheduler) SetLockHeld(held bool) {
+	s.lockLost.Store(!held)
+	if held {
+		s.Notify()
+	}
 }
 
 // Notify wakes every idle worker (a job was closed, a chapter boosted, a
@@ -171,12 +184,19 @@ func (s *Scheduler) worker(ctx context.Context, m engine.ModelInfo) {
 	defer idle.Stop()
 	for ctx.Err() == nil {
 		wake := s.wakeup() // taken before claiming, so a NOTIFY during the claim is not lost
-		c, ok, err := s.Store.ClaimNext(ctx, m.ID)
+		var (
+			c   store.Claim
+			ok  bool
+			err error
+		)
+		if !s.lockLost.Load() {
+			c, ok, err = s.Store.ClaimNext(ctx, m.ID)
+		}
 		if err != nil && ctx.Err() == nil {
 			s.Log.Error("claim failed", "model", m.ID, "err", err)
 		}
 		if err == nil && ok {
-			s.process(ctx, m, c)
+			s.safeProcess(ctx, m, c)
 			continue
 		}
 		idle.Reset(s.Config.PollInterval)
@@ -191,6 +211,18 @@ func (s *Scheduler) worker(ctx context.Context, m engine.ModelInfo) {
 // storeCtx outlives a shutdown long enough to record finished work.
 func storeCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+}
+
+// safeProcess keeps a panic (audio store, observer) from taking the server
+// down: the claim is retried like any failure. The panic value is not
+// logged, it may hold text.
+func (s *Scheduler) safeProcess(ctx context.Context, m engine.ModelInfo, c store.Claim) {
+	defer func() {
+		if recover() != nil {
+			s.attemptFailed(ctx, c, CodePanic, errors.New("panic while processing a sentence"))
+		}
+	}()
+	s.process(ctx, m, c)
 }
 
 func (s *Scheduler) process(ctx context.Context, m engine.ModelInfo, c store.Claim) {
@@ -238,9 +270,11 @@ func (s *Scheduler) process(ctx context.Context, m engine.ModelInfo, c store.Cla
 		s.Log.Debug("sentence no longer wanted (cancelled or reclaimed)", "claim", c)
 		return
 	}
-	s.Observer.SentenceDone(Event{
-		JobID: c.JobID, Chapter: c.Chapter, Idx: c.Idx, TextSHA1: c.TextSHA1,
-		Cached: hit, DurationMs: enc.DurationMs, RTF: rtf, Settled: r,
+	s.observe(func() {
+		s.Observer.SentenceDone(Event{
+			JobID: c.JobID, Chapter: c.Chapter, Idx: c.Idx, TextSHA1: c.TextSHA1,
+			Cached: hit, DurationMs: enc.DurationMs, RTF: rtf, Settled: r,
+		})
 	})
 	s.settled(c, r)
 }
@@ -311,7 +345,9 @@ func (s *Scheduler) fail(ctx context.Context, c store.Claim, code string, err er
 		return
 	}
 	s.Log.Warn("sentence failed", "claim", c, "code", code, "err", err)
-	s.Observer.SentenceFailed(Event{JobID: c.JobID, Chapter: c.Chapter, Idx: c.Idx, TextSHA1: c.TextSHA1, Code: code, Settled: r})
+	s.observe(func() {
+		s.Observer.SentenceFailed(Event{JobID: c.JobID, Chapter: c.Chapter, Idx: c.Idx, TextSHA1: c.TextSHA1, Code: code, Settled: r})
+	})
 	s.settled(c, r)
 }
 
@@ -329,9 +365,20 @@ func (s *Scheduler) stopping(c store.Claim) {
 
 func (s *Scheduler) settled(c store.Claim, r store.Settled) {
 	if r.ChapterSettled {
-		s.Observer.ChapterSettled(c.JobID, c.Chapter, r.ChapterStatus)
+		s.observe(func() { s.Observer.ChapterSettled(c.JobID, c.Chapter, r.ChapterStatus) })
 	}
 	if r.JobFinished {
-		s.Observer.JobFinished(c.JobID)
+		s.observe(func() { s.Observer.JobFinished(c.JobID) })
 	}
+}
+
+// observe isolates one Observer call: a bug there must not lose the events
+// after it or take the worker down. The panic value is not logged.
+func (s *Scheduler) observe(f func()) {
+	defer func() {
+		if recover() != nil {
+			s.Log.Error("observer panicked")
+		}
+	}()
+	f()
 }

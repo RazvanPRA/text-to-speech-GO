@@ -47,6 +47,7 @@ func startQueue(ctx context.Context, cfg config.Config, log *slog.Logger, pool *
 		Store: st, Engines: reg, Audio: as, Format: audio.Format(cfg.Audio.Format),
 		Config: scheduler.Config(cfg.Queue), Log: log,
 	}
+	l.OnLock = sched.SetLockHeld // no new claims while the lock is lost
 	qctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -64,6 +65,7 @@ func startQueue(ctx context.Context, cfg config.Config, log *slog.Logger, pool *
 		}
 		cancel()
 		<-listenerDone
+		l.Close() // only now: the lock is held until every worker has stopped
 	}()
 	return func() { cancel(); <-done }, nil
 }
@@ -140,21 +142,27 @@ func queueSubmit(ctx context.Context, cfg config.Config, st *pgstore.Store, args
 		*id = "cli-" + hex.EncodeToString(b)
 	}
 	if _, created, err := st.CreateJob(ctx, store.NewJob{
-		ID: *id, BookID: filepath.Base(*file), Model: modelID, Voice: voiceKey, Lang: *lang,
+		ID: *id, BookID: "cli", // not the file name: it is often the book's title
+		Model: modelID, Voice: voiceKey, Lang: *lang,
 		Priority: p, ChapterCount: len(chapters),
 	}); err != nil {
 		return err
 	} else if !created {
 		return fmt.Errorf("job %s already exists", *id)
 	}
+	abandon := func(err error) error { // do not leave text behind in an open job
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		return errors.Join(err, st.CancelJob(cctx, *id))
+	}
 	for ch, in := range chapters {
 		if err := st.AddChapter(ctx, *id, ch, in); err != nil {
-			return err
+			return abandon(err)
 		}
 	}
 	j, err := st.CloseJob(ctx, *id)
 	if err != nil {
-		return err
+		return abandon(err)
 	}
 	_, err = fmt.Fprintf(out, "%s queued: model=%s voice=%s chapters=%d sentences=%d\n", j.ID, j.Model, j.Voice, len(chapters), j.Total)
 	return err

@@ -546,3 +546,42 @@ func (s *Store) FinishJob(_ context.Context, jobID string) (bool, error) {
 	s.jobs[jobID] = j
 	return true, nil
 }
+
+// ExpireIdle implements store.MaintenanceStore.
+func (s *Store) ExpireIdle(_ context.Context, t time.Time) (int64, int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var jobs, text int64
+	for id, j := range s.jobs {
+		if j.Status != store.JobQueued || !j.UpdatedAt.Before(t) {
+			continue
+		}
+		j.Status, j.UpdatedAt = store.JobCancelled, s.now()
+		s.jobs[id] = j
+		jobs++
+		for k, m := range s.sentences {
+			if k.job != id {
+				continue
+			}
+			for _, se := range m {
+				if se.status == "pending" || se.status == "synth" {
+					se.status = "cancelled"
+				}
+				se.text, se.hasText = "", false
+				text++
+			}
+		}
+	}
+	for k, c := range s.chapters {
+		if c.Status != store.ChapterReady || c.ReadyAt == nil || !c.ReadyAt.Before(t) {
+			continue
+		}
+		for _, se := range s.sentences[k] {
+			if se.hasText {
+				se.text, se.hasText = "", false
+				text++
+			}
+		}
+	}
+	return jobs, text, nil
+}

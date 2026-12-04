@@ -11,7 +11,7 @@ pending ──claim──▶ synth ──▶ done                 (audio in the 
                      └──▶ failed                  (text purged, error_code set)
 ```
 
-- **Claim.** A short transaction uses `FOR UPDATE … SKIP LOCKED`. It sets `status = 'synth'` and `attempts + 1`. Synthesis runs outside any transaction.
+- **Claim.** A short transaction ranks the chapters that have claimable work, then locks the lowest pending sentence of the best one with `FOR UPDATE … SKIP LOCKED`. It sets `status = 'synth'` and `attempts + 1`. Synthesis runs outside any transaction. On a 30k-sentence job a claim takes about 1.4 ms and a completion about 2.5 ms.
 - **Order.** Lowest priority first (`now` 0, `soon` 1, `prepare` 2; a chapter boost overrides the job's), then the oldest job, then reading order. Each model has `instances` workers, and they only take that model's jobs.
 - **Cache first.** Before synthesizing, the worker looks in the audio cache under the key `sha256(model, rev, voice, format, profile, text)`. On a hit it records the sentence with no synthesis.
 - **Fencing.** Complete, retry, fail and release apply only while the row is still `synth` with the same `attempts`. A cancelled job, a recovered claim or a stale worker therefore records nothing.
@@ -22,7 +22,15 @@ pending ──claim──▶ synth ──▶ done                 (audio in the 
 
 - **Graceful stop** (SIGTERM): finished audio is still recorded, and an interrupted sentence goes back to `pending` without using up an attempt.
 - **Crash** (`docker compose kill`, power loss): at the next start, `RecoverClaims` puts every `synth` row back to `pending`. A row that has already used `maxAttempts` is failed instead (`crashed`), so a sentence that kills the process cannot loop forever.
-- **One scheduler per database.** The NOTIFY connection holds the advisory lock `0x61627673`. A second server on the same database serves HTTP but starts no workers.
+- **One scheduler per database.** The NOTIFY connection holds the advisory lock `0x61627673` until every worker has stopped. A second server on the same database serves HTTP but starts no workers. If that connection drops, the workers stop claiming until a reconnect takes the lock again. If another server took it meanwhile, this server stops its workers. Sentences already under synthesis finish during that window, and fencing keeps them from being recorded twice.
+- **A crash counts against every claim in flight**, not only the one that caused it: with several workers, the neighbours of a sentence that kills the process also use an attempt. Three crashes in a row fail them as `crashed`.
+
+## Text that would otherwise stay
+
+The daily purge (`maintenance.jobRetention`, 30 days by default) also:
+
+- cancels a `queued` job with no progress for that long (its model was removed, so it can never run) and purges its text;
+- purges the text of `ready` chapters the phone never acked. Their audio stays, so a late ack still works.
 
 ## Wake-ups
 

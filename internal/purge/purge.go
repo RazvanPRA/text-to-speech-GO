@@ -38,6 +38,7 @@ type Purger struct {
 type Report struct {
 	TextPurged   int64
 	JobsDeleted  int64
+	JobsExpired  int64 // queued jobs that could never run, cancelled
 	Evicted      int
 	FilesRemoved int
 	BytesFreed   int64
@@ -59,6 +60,9 @@ func (p *Purger) RunOnce(ctx context.Context) (Report, error) {
 	errs = append(errs, err)
 
 	if p.JobRetention > 0 {
+		jobs, text, err := p.Store.ExpireIdle(ctx, now().Add(-p.JobRetention))
+		r.JobsExpired, r.TextPurged = jobs, r.TextPurged+text
+		errs = append(errs, err)
 		n, err = p.Store.DeleteJobsBefore(ctx, now().Add(-p.JobRetention))
 		r.JobsDeleted = n
 		errs = append(errs, err)
@@ -140,7 +144,7 @@ func (p *Purger) Run(ctx context.Context) {
 	for {
 		r, err := p.RunOnce(ctx)
 		if p.Log != nil {
-			attrs := []any{"textPurged", r.TextPurged, "jobsDeleted", r.JobsDeleted,
+			attrs := []any{"textPurged", r.TextPurged, "jobsDeleted", r.JobsDeleted, "jobsExpired", r.JobsExpired,
 				"evicted", r.Evicted, "filesRemoved", r.FilesRemoved, "bytesFreed", r.BytesFreed, "orphans", r.Orphans, "tempRemoved", r.TempRemoved}
 			if err != nil {
 				p.Log.Error("purge", append(attrs, "err", err)...)
