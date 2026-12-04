@@ -169,6 +169,26 @@ The full specification lives in `docs/protocol.md`, guarded by golden tests.
 
 Binary frame `ABK2`: `magic "ABK2" | jobLen u8 | jobId | chapter u32 | idx u32 | textSha1 [20] | durationMs u32 | rate u32 | format u8 (1=pcm16, 2=aac) | len u32 | data`. The fields `textSha1` and `durationMs` give the phone's cache file name `<sha1>_<ms>.m4a` directly. At most 2 chapters are in flight before an ack arrives.
 
+**As built in S6 (2026-12-04; the contract is `docs/protocol.md`, pinned by `internal/protocol/testdata/golden`):**
+- **Auth.** A device token (32 random bytes, base64url) comes from `abook-voice device add`. Only its SHA-256 is stored. `hello` carries the token, and HTTP `/v1/*` takes it as `Bearer`. Pairing arrives in S7.
+- **Formats.** The server stores one format (`audio.format`) and never transcodes. A `hello` whose `formats` list lacks that format gets `unsupported_format`.
+- **Connections.** There is one connection per device: a new `hello` replaces the old connection (`replaced`). At most `maxConnections` devices connect at once, and at most `2·maxConnections+4` sockets may still be in `hello`, with a 4 KiB read limit until `hello` succeeds.
+- **Models.** `job.open` resolves the model through `engine.Registry.Resolve` (the id, or the manifest's `appModel`), so only installed and loaded models are accepted (S5 carry-over). `welcome.models[].app` and `welcome.jobs[].app` give the app name the cache folder uses.
+- **Limits.**
+  - At most `maxActiveJobs` (4) open or queued jobs per device.
+  - `maxJobSentences` is checked against the sentences already stored. A stored chapter never grows (`AddChapter` ignores a resend), so neither a resend nor a reconnect resets the count.
+  - Indexes, lengths (UTF-16 units) and text are checked at the edge. A violation cancels the job (`invalid_job`).
+- **Push.** The hub is the scheduler's `Observer`, but the database decides what to push. `UndeliveredChapters` (ready or failed, not acked, job not cancelled) is read on connect, on an ack, on `ChapterSettled`, and every `server.sweepEvery` (5 s). The sweep covers a server that doesn't hold the scheduler lock.
+  - Each sentence goes out as an ABK2 frame or as a `sentence.error`, in idx order between `chapter.begin` and `chapter.end`.
+  - A `failed` chapter is pushed too, and acked like any other: it keeps its status and gets `delivered_at`.
+  - The in-flight window is held in memory per connection, so every unacked chapter is resent after a reconnect.
+- **Progress.** `job.progress` is throttled per job (`server.progressEvery`, 500 ms) and flushed when a chapter settles. `done` counts sentences that have audio. `job.done` follows `JobFinished`, or `CloseJob` for an empty job.
+- **HTTP.** `GET /v1/models`, `POST /v1/synthesize` (WAV, normalized, not cached) and `GET /v1/jobs` all need the Bearer token. `/metrics` moves to S10.
+- **Reference client.** `abook-voice client` (`internal/client`) stores files exactly as `AudioCache` does. It writes a chapter's state to `.abv-job` before acking it, resumes from that file, and reconnects with backoff. The `queue` dev tool is gone; `startQueue` lives in `cmd/abook-voice/worker.go`.
+- **"Done when" is checked two ways:**
+  - `TestClientGetsEveryChapterAcrossRestarts`: the client is killed before an ack and the server is restarted twice, once while the client is connected.
+  - `./dev.sh e2e` on the compose stack (fake engine with `ABV_FAKE_DELAY`, real AAC): client and server are killed mid-job, and the client ends with 300/300 files, every chapter delivered and no text left.
+
 *The original draft (ABK1, per sentence) is kept below for reference:*
 
 **WebSocket `/v1/ws`.** Control messages are JSON text frames, and audio comes in binary frames.
@@ -232,18 +252,38 @@ Each milestone has **its own branch** (`s<N>-<name>`). Each step ends with a gre
 | **S9 GPU + bench** | `s9-gpu` | `Dockerfile.gpu`, `gpu` profile, `bench`, `docs/bench.md` | RTF table for the RTX 4050 |
 | **S10 Ops** | `s10-ops` | backup and restore, JSON logs, monitoring profile, README | a fresh install following the README works |
 
-**Progress (2026-12-04):** S0–S5 are done on stacked branches (`s0-foundation` → … → `s4-audio` → `s5-queue`). None is merged into `main` yet. S5's "done when" is checked two ways:
+**Progress (2026-12-04):** S0–S6 are done on stacked branches (`s0-foundation` → … → `s5-queue` → `s6-protocol`). None is merged into `main` yet. S6 is described in §4 "As built in S6". S5's "done when" is checked two ways:
 - by `TestCrashMidJobThenRestartFinishesWithoutDuplicates`;
 - by hand on the compose stack: 3,000 sentences, `docker compose kill` at 72, then a restart. The job finished at 3000/3000 with 3,001 attempts, so only the interrupted sentence ran twice.
 
 Still open from earlier milestones: the parity test against real phone audio (S3, no phone was attached).
 
-**Carried into S6** (found in S5):
-- `job.open` must refuse a model that is not registered (installed and loaded), not only check its manifest. Otherwise the job waits until the 30-day expiry.
-- Cap open and queued jobs per device. The claim cost grows with the size of the backlog.
-- The workers store one format (`audio.format`, default `aac`). A phone that only accepts `pcm16` needs a second encoding at push time, or a per-job format in the cache key.
-- Throttle `job.progress` from `Observer.SentenceDone`. Send `sentence.error` for failed sentences. Decide what the phone does with a `failed` chapter (it falls back to local synthesis).
-- `abook-voice queue submit|status|cancel` (dev tool, direct DB) remains until the `client` CLI replaces it.
+**S6 is done** on `s6-protocol` (from `s5-queue`, 7 commits, not pushed). The S5 carry-overs are all handled:
+- unregistered models are refused;
+- active jobs are capped per device;
+- a client that lacks the stored format gets `unsupported_format` (no transcoding);
+- progress is throttled, failed sentences arrive as `sentence.error`, and a `failed` chapter is pushed and acked so the phone synthesizes it locally;
+- the `queue` dev tool is replaced by `client`.
+
+`security-reviewer` and `contract-auditor` ran, and their server-side findings were fixed in step 6.
+
+**Carried into S7** (from the S6 security review):
+- **Pairing.** Code/QR pairing on top of `internal/auth` (`device add` stays for development).
+- **Revocation.** A removed device keeps its open WebSocket until it disconnects. Add `Hub.Kick(deviceID)` and call it from revocation; that needs a cross-process signal, because `device remove` runs in another process.
+- **Rate limiting.**
+  - Per IP for `hello` and HTTP.
+  - Per device for job creation: open then cancel loops create jobs rows without bound until the 30-day purge.
+- **Private IPs.** Check the client address (a second line of defence behind Docker's NAT).
+- **Active-jobs race.** `CountActiveJobs` and `CreateJob` are not atomic, so two connections of the same device during a replace can reach `maxActiveJobs+1`. Count inside the insert transaction.
+- **Job ids are global.** An id another device uses answers `not_found`, which reveals that it exists. Either key jobs by `(device_id, id)` or require UUIDs.
+- **Token on the command line.** `client -token` shows in `ps`. `ABV_TOKEN` is preferred, and a `-token-file` option is still to add.
+
+**For ABook M12** (from the S6 contract audit; app side):
+- `AudioCache` needs something like `storeEncoded(bookId, key, bytes, ms)`. It must write through `.part`, update the in-memory index and `totalBytes`, run `makeRoom`, and delete other `<sha1>_*.m4a` of the same text.
+- `PrepareRequest` is a flat `texts[]`. The remote path needs chapters (index plus sentences) and a stable `jobId`, persisted as `jobId → (bookId, model, voice)` with the text kept until `job.accepted`.
+- The phone sends `formats:["aac"]`. It checks `welcome.limits` (sentence length, sentences per job, `maxMessageBytes` per chapter) before submitting, and falls back to local synthesis when they don't fit. A book with more than 30k sentences needs several jobs.
+- `splitLongSentence`'s hard cut can split a surrogate pair. Make it pair-safe, because a lone surrogate changes the SHA-1.
+- OkHttp: pace sends by `queueSize()` (its 16 MiB queue), and disable permessage-deflate or accept that it is not negotiated.
 
 The ABook side has its own milestones, tracked in the app repo: **M11** LAN network foundation, **M12** Kotlin remote voice client, **M13** settings and pairing UI, **M14** preparation through the server with a local fallback.
 
