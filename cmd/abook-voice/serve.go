@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/RazvanPRA/text-to-speech-GO/internal/audio"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/audiostore"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/config"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/db"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine"
@@ -46,8 +47,8 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 	if err := checkEncoder(ctx, encoder, audio.Format(cfg.Audio.Format)); err != nil {
 		return fmt.Errorf("audio.format %s: %w", cfg.Audio.Format, err)
 	}
-	// One lock set for every writer of audio files: the purger now, the
-	// audiostore.Store of the S5 workers next.
+	// One lock set for every writer of audio files: the purger and the
+	// audiostore.Store of the queue workers.
 	cacheLocks := keylock.New()
 	for _, id := range deps.skipped {
 		log.Warn("model not installed, skipped", "model", id)
@@ -65,8 +66,9 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 	if pool != nil {
 		defer pool.Close()
 		deps.checks = append(deps.checks, db.Health{Pool: pool})
+		pgst := pgstore.New(pool)
 		purger := &purge.Purger{
-			Store:         pgstore.New(pool),
+			Store:         pgst,
 			AudioDir:      cfg.AudioDir,
 			MaxCacheBytes: cfg.Maintenance.AudioCapBytes(),
 			JobRetention:  cfg.Maintenance.JobRetention,
@@ -79,6 +81,16 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 		purgeDone := make(chan struct{})
 		go func() { defer close(purgeDone); purger.Run(pctx) }()
 		defer func() { stopPurge(); <-purgeDone }()
+		// The queue workers share the purger's key locks; their deferred stop
+		// runs before the purger's and before pool.Close.
+		stopQueue, err := startQueue(ctx, cfg, log, pool, pgst, deps.engines, &audiostore.Store{
+			Dir: cfg.AudioDir, Index: pgst, Encoder: encoder,
+			PeakDB: cfg.Audio.PeakDB, MaxGainDB: cfg.Audio.MaxGainDB, Locks: cacheLocks,
+		})
+		if err != nil {
+			return err
+		}
+		defer stopQueue()
 	}
 	// Request contexts are NOT tied to the signal context, so in-flight
 	// requests can drain during Shutdown; they are cancelled after it.

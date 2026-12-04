@@ -27,3 +27,8 @@ maintenance:
   interval: 24h               # purge: leftover text, old jobs, audio cache cap
   jobRetention: 720h          # 30 days
   audioCapGb: 20              # 0 disables eviction
+queue:                        # synthesis workers (one per model instance)
+  maxAttempts: 3              # tries per sentence, crashes included (ABV_QUEUE_MAX_ATTEMPTS)
+  retryBase: 5s               # first retry delay, doubled per attempt (ABV_QUEUE_RETRY_BASE)
+  pollInterval: 5s            # fallback when no NOTIFY arrives (ABV_QUEUE_POLL_INTERVAL)
+  synthTimeout: 2m            # one sentence (ABV_QUEUE_SYNTH_TIMEOUT)

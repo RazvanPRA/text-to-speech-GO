@@ -28,6 +28,7 @@ type Config struct {
 	Audio        Audio         `yaml:"audio"`
 	Limits       Limits        `yaml:"limits"`
 	Maintenance  Maintenance   `yaml:"maintenance"`
+	Queue        Queue         `yaml:"queue"`
 	Shutdown     time.Duration `yaml:"shutdownTimeout"`
 }
 
@@ -45,6 +46,14 @@ type Sherpa struct {
 	Instances  int      `yaml:"instances"`  // instances per model
 	NumThreads int      `yaml:"numThreads"` // threads per instance
 	Provider   string   `yaml:"provider"`   // cpu | cuda
+}
+
+// Queue configures the synthesis workers (internal/scheduler).
+type Queue struct {
+	MaxAttempts  int           `yaml:"maxAttempts"`  // tries per sentence, crashes included
+	RetryBase    time.Duration `yaml:"retryBase"`    // first retry delay, doubled per attempt
+	PollInterval time.Duration `yaml:"pollInterval"` // fallback when no NOTIFY arrives
+	SynthTimeout time.Duration `yaml:"synthTimeout"` // one sentence
 }
 
 // Maintenance configures the periodic clean-up (internal/purge).
@@ -85,6 +94,7 @@ func Default() Config {
 			JobRetention: 30 * 24 * time.Hour,
 			AudioCapGB:   20,
 		},
+		Queue:    Queue{MaxAttempts: 3, RetryBase: 5 * time.Second, PollInterval: 5 * time.Second, SynthTimeout: 2 * time.Minute},
 		Audio:    Audio{Format: "aac", AACBitrate: 48000, PeakDB: -1, MaxGainDB: 0},
 		Shutdown: 10 * time.Second,
 	}
@@ -139,6 +149,7 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 		"ABV_CHAPTERS_IN_FLIGHT": &cfg.Limits.ChaptersInFlight,
 		"ABV_SHERPA_INSTANCES":   &cfg.Sherpa.Instances,
 		"ABV_SHERPA_THREADS":     &cfg.Sherpa.NumThreads,
+		"ABV_QUEUE_MAX_ATTEMPTS": &cfg.Queue.MaxAttempts,
 	}
 	for k, p := range ints {
 		if v, ok := lookup(k); ok && v != "" {
@@ -150,9 +161,12 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 		}
 	}
 	durs := map[string]*time.Duration{
-		"ABV_SHUTDOWN_TIMEOUT": &cfg.Shutdown,
-		"ABV_PURGE_INTERVAL":   &cfg.Maintenance.Interval,
-		"ABV_JOB_RETENTION":    &cfg.Maintenance.JobRetention,
+		"ABV_SHUTDOWN_TIMEOUT":    &cfg.Shutdown,
+		"ABV_PURGE_INTERVAL":      &cfg.Maintenance.Interval,
+		"ABV_JOB_RETENTION":       &cfg.Maintenance.JobRetention,
+		"ABV_QUEUE_RETRY_BASE":    &cfg.Queue.RetryBase,
+		"ABV_QUEUE_POLL_INTERVAL": &cfg.Queue.PollInterval,
+		"ABV_QUEUE_SYNTH_TIMEOUT": &cfg.Queue.SynthTimeout,
 	}
 	for k, p := range durs {
 		if v, ok := lookup(k); ok && v != "" {
@@ -204,6 +218,9 @@ func (c Config) Validate() error {
 	}
 	if c.Maintenance.Interval <= 0 || c.Maintenance.JobRetention <= 0 || c.Maintenance.AudioCapGB < 0 {
 		return errors.New("maintenance: interval and jobRetention must be positive, audioCapGb >= 0")
+	}
+	if c.Queue.MaxAttempts < 1 || c.Queue.MaxAttempts > 20 || c.Queue.RetryBase <= 0 || c.Queue.PollInterval <= 0 || c.Queue.SynthTimeout <= 0 {
+		return errors.New("queue: maxAttempts 1..20, retryBase, pollInterval and synthTimeout positive")
 	}
 	return nil
 }

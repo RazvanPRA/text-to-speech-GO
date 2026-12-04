@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLoadDefaultsWhenFileMissing(t *testing.T) {
@@ -142,5 +143,30 @@ func TestAudioRejectsNonFiniteLevels(t *testing.T) {
 	c.Audio.MaxGainDB = math.NaN()
 	if c.Validate() == nil {
 		t.Error("maxGainDb NaN accepted")
+	}
+}
+
+func TestQueueDefaultsEnvAndValidation(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := cfg.Queue; q.MaxAttempts != 3 || q.RetryBase != 5*time.Second || q.PollInterval != 5*time.Second || q.SynthTimeout != 2*time.Minute {
+		t.Fatalf("defaults %+v", q)
+	}
+	t.Setenv("ABV_QUEUE_MAX_ATTEMPTS", "5")
+	t.Setenv("ABV_QUEUE_RETRY_BASE", "1s")
+	t.Setenv("ABV_QUEUE_POLL_INTERVAL", "2s")
+	t.Setenv("ABV_QUEUE_SYNTH_TIMEOUT", "30s")
+	cfg, err = Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := cfg.Queue; q.MaxAttempts != 5 || q.RetryBase != time.Second || q.PollInterval != 2*time.Second || q.SynthTimeout != 30*time.Second {
+		t.Fatalf("env %+v", q)
+	}
+	t.Setenv("ABV_QUEUE_MAX_ATTEMPTS", "0")
+	if _, err := Load(""); err == nil {
+		t.Fatal("maxAttempts 0 accepted")
 	}
 }

@@ -36,6 +36,9 @@ case "$cmd" in
   say)    # WAVs land in ./out (bind mount); the text is never printed
           mkdir -p out
           MSYS_NO_PATHCONV=1 compose run --rm --no-deps -v "$(pwd -W 2>/dev/null || pwd)/out:/out" -w /out server say "$@" ;;
+  queue)  # submit -f book.txt (put it in ./out) | status [jobId] | cancel <jobId>; text is never printed
+          mkdir -p out
+          MSYS_NO_PATHCONV=1 compose run --rm -v "$(pwd -W 2>/dev/null || pwd)/out:/out" -w /out server queue "$@" ;;
   health) curl -fsS "http://127.0.0.1:7878/healthz"; echo ;;
   help|*)
     cat <<'EOF'
@@ -48,6 +51,7 @@ usage: ./dev.sh <command>
   e2e                                            end-to-end (S6)
   models [list|fetch|verify] [id...]             manage voice models in the models volume
   say [-m kokoro] [-v af_heart] -f f.txt | -- "text"  synthesize to ./out/ (WAV; put book text in a file in ./out)
+  queue submit -f book.txt [-m kokoro] | status [id] | cancel <id>   dev queue tool (book.txt in ./out)
 EOF
     ;;
 esac

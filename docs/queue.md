@@ -1,0 +1,54 @@
+# Work queue (S5)
+
+A closed job (`job.close`, status `queued`) is synthesized in the background by `internal/scheduler`. Its state lives in Postgres, so a restart picks up where the last run stopped.
+
+## How a sentence moves
+
+```
+pending ──claim──▶ synth ──▶ done                 (audio in the cache, counted once)
+   ▲                 │
+   └──retry──────────┤        not_before = now + retryBase·2^(attempt-1)
+                     └──▶ failed                  (text purged, error_code set)
+```
+
+- **Claim.** A short transaction uses `FOR UPDATE … SKIP LOCKED`. It sets `status = 'synth'` and `attempts + 1`. Synthesis runs outside any transaction.
+- **Order.** Lowest priority first (`now` 0, `soon` 1, `prepare` 2; a chapter boost overrides the job's), then the oldest job, then reading order. Each model has `instances` workers, and they only take that model's jobs.
+- **Cache first.** Before synthesizing, the worker looks in the audio cache under the key `sha256(model, rev, voice, format, profile, text)`. On a hit it records the sentence with no synthesis.
+- **Fencing.** Complete, retry, fail and release apply only while the row is still `synth` with the same `attempts`. A cancelled job, a recovered claim or a stale worker therefore records nothing.
+- **Settling.** When a chapter's last sentence finishes, the chapter becomes `ready`, or `failed` if none of its sentences succeeded. When the job has no work left it becomes `done`. Each of these happens exactly once, because completions of a job are serialized on the job row.
+- **Errors.** `unknown_voice`, `empty_text`, `unknown_model` and `no_text` fail at once. `engine`, `timeout`, `audio`, `cache` and `panic` are retried until `queue.maxAttempts`.
+
+## Restart and shutdown
+
+- **Graceful stop** (SIGTERM): finished audio is still recorded, and an interrupted sentence goes back to `pending` without using up an attempt.
+- **Crash** (`docker compose kill`, power loss): at the next start, `RecoverClaims` puts every `synth` row back to `pending`. A row that has already used `maxAttempts` is failed instead (`crashed`), so a sentence that kills the process cannot loop forever.
+- **One scheduler per database.** The NOTIFY connection holds the advisory lock `0x61627673`. A second server on the same database serves HTTP but starts no workers.
+
+## Wake-ups
+
+`CloseJob`, `BoostChapter`, a released claim and recovery all send `NOTIFY abv_queue`. `db.Listener` holds one dedicated connection, reconnects with backoff and wakes the idle workers. Retries waiting for `not_before`, and notifications missed during a reconnect, are covered by polling every `queue.pollInterval`.
+
+## Settings (`queue:` in config.yaml)
+
+| Key | Default | Env |
+| --- | --- | --- |
+| `maxAttempts` | 3 | `ABV_QUEUE_MAX_ATTEMPTS` |
+| `retryBase` | 5s | `ABV_QUEUE_RETRY_BASE` |
+| `pollInterval` | 5s | `ABV_QUEUE_POLL_INTERVAL` |
+| `synthTimeout` | 2m | `ABV_QUEUE_SYNTH_TIMEOUT` |
+
+## Trying it without the phone
+
+`./dev.sh queue` works directly on the database (the phone uses `/v1/ws` from S6). It reads a text file from `./out`, with one sentence per line and a blank line between chapters. It never prints the text.
+
+```sh
+./dev.sh up
+./dev.sh queue submit -f book.txt [-m kokoro -v af_heart] [-id my-job]
+./dev.sh queue status [my-job]
+docker compose kill server      # mid-job
+./dev.sh up
+./dev.sh queue status my-job    # finishes: done == total, every chapter ready
+./dev.sh queue cancel my-job
+```
+
+The automated version of this check is `TestCrashMidJobThenRestartFinishesWithoutDuplicates` in `internal/scheduler/crash_test.go`.

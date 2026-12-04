@@ -28,6 +28,7 @@ func commands() []command {
 		{"healthcheck", "probe /healthz (used by the Docker healthcheck)", runHealthcheck},
 		{"migrate", "up | down --yes | status of the database schema", runMigrate},
 		{"models", "list | fetch [--force] [id...] | verify [id...] | install-archive <id> <file>", runModels},
+		{"queue", "submit -f book.txt [-m model -v voice] | status [jobId] | cancel <jobId> (dev tool, no phone)", runQueue},
 		{"say", "synthesize one text to a WAV: say [-m kokoro] [-v af_heart] [-o f.wav] \"text\"", runSay},
 		{"client", "reference WebSocket client for a text file (S6)", stub("S6")},
 		{"pair", "show a pairing code and QR for the phone (S7)", stub("S7")},
