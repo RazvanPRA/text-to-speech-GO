@@ -1,4 +1,5 @@
-// Package server exposes the HTTP API (and, from S6, the WebSocket hub).
+// Package server exposes the HTTP API and the WebSocket hub (/v1/ws).
+// docs/protocol.md is the contract.
 package server
 
 import (
@@ -21,6 +22,7 @@ type Options struct {
 	Logger       *slog.Logger
 	Checks       []Health
 	CheckTimeout time.Duration // per /healthz request; default 2s
+	Hub          *Hub          // nil without a database: /v1/ws answers 503
 }
 
 // NewHandler returns the root HTTP handler.
@@ -30,6 +32,13 @@ func NewHandler(o Options) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz(o))
+	if o.Hub != nil {
+		mux.Handle("GET /v1/ws", o.Hub)
+	} else {
+		mux.HandleFunc("GET /v1/ws", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "no_database"})
+		})
+	}
 	return mux
 }
 

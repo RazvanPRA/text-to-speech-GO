@@ -99,7 +99,7 @@ Every step can be repeated, so a client that loses the connection mid-upload sim
 ```
 
 - It is sent at most every 500 ms per job (`server.progressEvery`), plus once whenever a chapter settles.
-- `done` counts finished sentences, failed ones included.
+- `done` and `chapterDone` count sentences that have audio; failed sentences are not counted (they arrive as `sentence.error` in the chapter push), so `done` can stay below `total`.
 - `rtf` is the real-time factor of the last synthesis, where `0.25` means 4× faster than speech. A sentence served from the server's cache reports `0`.
 - Progress is a hint: it is not resent after a reconnect, where `welcome.jobs` gives the state instead.
 

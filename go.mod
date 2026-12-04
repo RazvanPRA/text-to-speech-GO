@@ -3,6 +3,7 @@ module github.com/RazvanPRA/text-to-speech-GO
 go 1.26.0
 
 require (
+	github.com/coder/websocket v1.8.15
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/k2-fsa/sherpa-onnx-go v1.13.8
 	github.com/pressly/goose/v3 v3.30.2

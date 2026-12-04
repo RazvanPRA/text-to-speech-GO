@@ -63,6 +63,7 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var hub *server.Hub
 	if pool != nil {
 		defer pool.Close()
 		deps.checks = append(deps.checks, db.Health{Pool: pool})
@@ -82,11 +83,17 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 		go func() { defer close(purgeDone); purger.Run(pctx) }()
 		defer func() { stopPurge(); <-purgeDone }()
 		// The queue workers share the purger's key locks; their deferred stop
-		// runs before the purger's and before pool.Close.
-		stopQueue, err := startQueue(ctx, cfg, log, pool, pgst, deps.engines, &audiostore.Store{
+		// runs before the purger's and before pool.Close. The hub reads the
+		// same audio store and hears the workers' events.
+		as := &audiostore.Store{
 			Dir: cfg.AudioDir, Index: pgst, Encoder: encoder,
 			PeakDB: cfg.Audio.PeakDB, MaxGainDB: cfg.Audio.MaxGainDB, Locks: cacheLocks,
+		}
+		hub = server.NewHub(server.HubOptions{
+			Store: pgst, Audio: as, Models: deps.engines, Format: audio.Format(cfg.Audio.Format),
+			Limits: cfg.Limits, Server: cfg.Server, Version: version, Log: log,
 		})
+		stopQueue, err := startQueue(ctx, cfg, log, pool, pgst, deps.engines, as, hub)
 		if err != nil {
 			return err
 		}
@@ -98,7 +105,7 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 	defer cancelReqs()
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           server.NewHandler(server.Options{Version: version, Logger: log, Checks: deps.checks}),
+		Handler:           server.NewHandler(server.Options{Version: version, Logger: log, Checks: deps.checks, Hub: hub}),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return reqCtx },
 	}
@@ -112,6 +119,9 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 	case <-ctx.Done():
 	}
 	log.Info("shutting down")
+	if hub != nil {
+		hub.Close() // WebSocket connections are hijacked: Shutdown does not wait for them
+	}
 	sctx, cancel := context.WithTimeout(context.Background(), cfg.Shutdown)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil && !errors.Is(err, http.ErrServerClosed) {

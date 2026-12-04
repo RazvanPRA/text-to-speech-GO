@@ -33,7 +33,7 @@ import (
 // workers until ctx ends or stop is called. Without the lock (another server
 // on the same database) the workers do not start and serve carries on.
 func startQueue(ctx context.Context, cfg config.Config, log *slog.Logger, pool *pgxpool.Pool,
-	st *pgstore.Store, reg *engine.Registry, as *audiostore.Store,
+	st *pgstore.Store, reg *engine.Registry, as *audiostore.Store, obs scheduler.Observer,
 ) (stop func(), err error) {
 	l := &db.Listener{Pool: pool, Channel: db.QueueChannel, LockKey: db.SchedulerLockKey, Log: log}
 	if err := l.Connect(ctx); err != nil {
@@ -45,7 +45,7 @@ func startQueue(ctx context.Context, cfg config.Config, log *slog.Logger, pool *
 	}
 	sched := &scheduler.Scheduler{
 		Store: st, Engines: reg, Audio: as, Format: audio.Format(cfg.Audio.Format),
-		Config: scheduler.Config(cfg.Queue), Log: log,
+		Config: scheduler.Config(cfg.Queue), Observer: obs, Log: log,
 	}
 	l.OnLock = sched.SetLockHeld // no new claims while the lock is lost
 	qctx, cancel := context.WithCancel(ctx)
