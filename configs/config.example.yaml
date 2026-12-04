@@ -7,6 +7,7 @@ manifestsDir: /app/models     # model.yaml manifests shipped in the image
 audioDir: /data/audio
 logLevel: info
 engine: fake                  # fake | sherpa | sidecar (S8)
+fakeDelay: 0s                 # fake engine only: simulated time per sentence (ABV_FAKE_DELAY, used by ./dev.sh e2e)
 sherpa:                       # zero values keep each model.yaml default
   models: []                  # ids to load; empty = every installed model (ABV_SHERPA_MODELS=a,b)
   instances: 0                # per model (ABV_SHERPA_INSTANCES)

@@ -24,6 +24,7 @@ type Config struct {
 	AudioDir     string        `yaml:"audioDir"`
 	LogLevel     string        `yaml:"logLevel"`
 	Engine       string        `yaml:"engine"`
+	FakeDelay    time.Duration `yaml:"fakeDelay"` // engine fake only: simulated synthesis time per sentence (e2e)
 	Sherpa       Sherpa        `yaml:"sherpa"`
 	Audio        Audio         `yaml:"audio"`
 	Limits       Limits        `yaml:"limits"`
@@ -182,6 +183,7 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 	}
 	durs := map[string]*time.Duration{
 		"ABV_SHUTDOWN_TIMEOUT":    &cfg.Shutdown,
+		"ABV_FAKE_DELAY":          &cfg.FakeDelay,
 		"ABV_PURGE_INTERVAL":      &cfg.Maintenance.Interval,
 		"ABV_JOB_RETENTION":       &cfg.Maintenance.JobRetention,
 		"ABV_QUEUE_RETRY_BASE":    &cfg.Queue.RetryBase,
@@ -234,6 +236,9 @@ func (c Config) Validate() error {
 	}
 	if c.Audio.AACBitrate < 16000 || c.Audio.AACBitrate > 320000 || !(c.Audio.PeakDB >= -30 && c.Audio.PeakDB <= 0) || !(c.Audio.MaxGainDB >= 0 && c.Audio.MaxGainDB <= 30) {
 		return errors.New("audio: aacBitrate 16000..320000, peakDb -30..0, maxGainDb 0..30") // the !(...) form also rejects NaN
+	}
+	if c.FakeDelay < 0 {
+		return errors.New("fakeDelay must be >= 0")
 	}
 	if c.Shutdown <= 0 {
 		return errors.New("shutdownTimeout must be positive")

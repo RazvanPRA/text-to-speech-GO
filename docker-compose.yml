@@ -31,6 +31,7 @@ services:
       ABV_DATABASE_URL: postgres://${POSTGRES_USER:-abook}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-abook_voice}?sslmode=disable
       ABV_HOST_LAN_IP: ${HOST_LAN_IP:-}
       ABV_ENGINE: ${ABV_ENGINE:-fake}
+      ABV_FAKE_DELAY: ${ABV_FAKE_DELAY:-}
       ABV_LOG_LEVEL: ${ABV_LOG_LEVEL:-info}
     ports:
       - "${PUBLISH_ADDR:-0.0.0.0}:7878:7878"

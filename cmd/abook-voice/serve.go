@@ -149,7 +149,7 @@ func buildDeps(cfg config.Config) (deps, error) {
 		reg := engine.NewRegistry()
 		err := reg.Register(engine.Spec{
 			ID: "fake", Kind: engine.KindFake, Rev: "fake-1", Voices: fake.New(fake.Options{}).Voices(), Instances: 1,
-			New: func() (engine.Model, error) { return fake.New(fake.Options{}), nil },
+			New: func() (engine.Model, error) { return fake.New(fake.Options{Delay: cfg.FakeDelay}), nil },
 		})
 		return deps{engines: reg, checks: []server.Health{reg}}, err
 	case string(engine.KindSherpa):

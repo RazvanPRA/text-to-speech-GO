@@ -47,16 +47,14 @@ The daily purge (`maintenance.jobRetention`, 30 days by default) also:
 
 ## Trying it without the phone
 
-`./dev.sh queue` works directly on the database (the phone uses `/v1/ws` from S6). It reads a text file from `./out`, with one sentence per line and a blank line between chapters. It never prints the text.
+The reference client (`abook-voice client`, S6) talks to `/v1/ws` as the phone will. It reads a text file from `./out`, with one sentence per line and a blank line between chapters, and never prints the text.
 
 ```sh
 ./dev.sh up
-./dev.sh queue submit -f book.txt [-m kokoro -v af_heart] [-id my-job]
-./dev.sh queue status [my-job]
-docker compose kill server      # mid-job
-./dev.sh up
-./dev.sh queue status my-job    # finishes: done == total, every chapter ready
-./dev.sh queue cancel my-job
+./dev.sh device add laptop            # prints a token once
+./dev.sh client -f book.txt -token <token> -m kokoro -v af_heart
+docker compose kill server           # mid-job; the client keeps retrying
+./dev.sh up                          # the client resumes and finishes
 ```
 
-The automated version of this check is `TestCrashMidJobThenRestartFinishesWithoutDuplicates` in `internal/scheduler/crash_test.go`.
+`./dev.sh e2e` automates this with the fake engine, killing the client and the server mid-job. The queue-level version of the check is `TestCrashMidJobThenRestartFinishesWithoutDuplicates` in `internal/scheduler/crash_test.go`, and the protocol-level one is `TestClientGetsEveryChapterAcrossRestarts` in `internal/client/e2e_test.go`.
