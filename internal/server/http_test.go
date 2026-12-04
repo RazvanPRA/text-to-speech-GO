@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,10 +32,18 @@ func (c check) Check(ctx context.Context) error {
 	return c.err
 }
 
+// lanRequest is a request from a LAN client: httptest's default peer
+// (192.0.2.1) is a public address, which netguard refuses.
+func lanRequest(method, path string, body io.Reader) *http.Request {
+	req := httptest.NewRequest(method, path, body)
+	req.RemoteAddr = "192.168.1.50:40000"
+	return req
+}
+
 func get(t *testing.T, h http.Handler) (int, healthResponse) {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	h.ServeHTTP(rec, lanRequest(http.MethodGet, "/healthz", nil))
 	var res healthResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
 		t.Fatal(err)
@@ -77,7 +86,7 @@ func newAPI(t *testing.T) (*hubEnv, http.Handler, string) {
 }
 
 func call(h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req := lanRequest(method, path, strings.NewReader(body))
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

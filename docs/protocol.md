@@ -26,6 +26,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 - The server pings every 30 s. A client that stops answering is disconnected; its work and its undelivered chapters stay.
 - One message may be at most `limits.maxMessageBytes` (16 MiB). A larger one closes the connection with WebSocket status 1009, without an `error` message. Resending the same chapter would fail again, so a client checks the size of each `job.chapter` against `welcome.limits.maxMessageBytes` before sending it, and synthesizes a chapter that is too big itself. Until `hello` succeeds the limit is 4 KiB.
 - The server does not negotiate WebSocket compression (permessage-deflate). The audio is compressed already.
+- **Before the upgrade**, the server checks the client address and its rate (see "Network guards" under HTTP). A refused upgrade gets a plain HTTP answer (403 `forbidden` or 429 `rate_limited` with `Retry-After`), not a WebSocket `error`. A client waits at least `Retry-After` seconds before it dials again.
 
 ### hello (client → server)
 
@@ -215,4 +216,13 @@ Every route except `/healthz` needs `Authorization: Bearer <token>` (the same to
 | `POST /v1/synthesize` | body `{"model","voice","text","lang"}`, returns `audio/wav` (PCM16 mono at the model's rate); the text follows the sentence rules above |
 | `GET /v1/jobs` | `{"jobs":[{"jobId","bookId","model","voice","status","done","total","chapters":{"pending":n,"ready":n,…}}]}` for the caller's device |
 
-Errors are `{"error":"<code>"}`: 401 `unauthorized`; 400 `bad_message`, `invalid_text` or `empty_text`; 404 `unknown_model` or `unknown_voice`; 413 `too_large` (the body is capped at 64 KiB); 500 `engine` or `audio`; 503 `timeout`, `internal` or `no_database` (the server runs without a database). The `/v1/synthesize` audio is normalized like queued audio and never cached.
+Errors are `{"error":"<code>"}`: 401 `unauthorized`; 403 `forbidden` and 429 `rate_limited` (see below); 400 `bad_message`, `invalid_text` or `empty_text`; 404 `unknown_model` or `unknown_voice`; 413 `too_large` (the body is capped at 64 KiB); 500 `engine` or `audio`; 503 `timeout`, `internal` or `no_database` (the server runs without a database). The `/v1/synthesize` audio is normalized like queued audio and never cached.
+
+### Network guards
+
+These apply to every request, `/v1/ws` upgrades included, before authentication:
+
+- **Private addresses only.** A client whose TCP peer address is not loopback, RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), link-local or IPv6 unique local (`fc00::/7`) gets 403 `forbidden`, on every route including `/healthz`. `X-Forwarded-For` is ignored. The operator can turn the check off with `server.allowPublicClients`.
+- **Rate limit per client IP.** `/v1/*` requests and `/v1/ws` upgrades share one token bucket per IP: `limits.ipBurst` (20) at once, refilled at `limits.ipRate` (1) per second. Over it, the answer is 429 `rate_limited` with `Retry-After` in seconds. `/healthz` is not limited.
+- Behind Docker Desktop's NAT every client may reach the server from the same address, so these limits are sized for a single phone. The device token is the real guard.
+

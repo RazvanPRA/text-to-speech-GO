@@ -205,3 +205,35 @@ func TestExampleConfigLoads(t *testing.T) {
 		t.Fatalf("example drifted from defaults: %+v %+v", cfg.Server, cfg.Limits)
 	}
 }
+
+func TestSecurityDefaultsAndEnv(t *testing.T) {
+	cfg := Default()
+	if cfg.Limits.IPRate != 1 || cfg.Limits.IPBurst != 20 || cfg.Server.AllowPublicClients {
+		t.Fatalf("defaults %+v %+v", cfg.Limits, cfg.Server)
+	}
+	t.Setenv("ABV_IP_RATE", "0.5")
+	t.Setenv("ABV_IP_BURST", "3")
+	t.Setenv("ABV_ALLOW_PUBLIC_CLIENTS", "true")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Limits.IPRate != 0.5 || cfg.Limits.IPBurst != 3 || !cfg.Server.AllowPublicClients {
+		t.Fatalf("env %+v %+v", cfg.Limits, cfg.Server)
+	}
+	for _, bad := range []func(*Config){
+		func(c *Config) { c.Limits.IPRate = 0 },
+		func(c *Config) { c.Limits.IPRate = math.NaN() },
+		func(c *Config) { c.Limits.IPBurst = 0 },
+	} {
+		c := Default()
+		bad(&c)
+		if c.Validate() == nil {
+			t.Fatalf("accepted %+v", c.Limits)
+		}
+	}
+	t.Setenv("ABV_ALLOW_PUBLIC_CLIENTS", "maybe")
+	if _, err := Load(""); err == nil {
+		t.Fatal("bad bool accepted")
+	}
+}

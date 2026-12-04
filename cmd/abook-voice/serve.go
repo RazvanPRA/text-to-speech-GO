@@ -21,6 +21,7 @@ import (
 	"github.com/RazvanPRA/text-to-speech-GO/internal/keylock"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/logging"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/purge"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/ratelimit"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/server"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store/pgstore"
 )
@@ -111,10 +112,16 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 	reqCtx, cancelReqs := context.WithCancel(context.Background())
 	defer cancelReqs()
 	srv := &http.Server{
-		Addr:              cfg.Listen,
-		Handler:           server.NewHandler(server.Options{Version: version, Logger: log, Checks: deps.checks, Hub: hub, API: api}),
+		Addr: cfg.Listen,
+		Handler: server.NewHandler(server.Options{
+			Version: version, Logger: log, Checks: deps.checks, Hub: hub, API: api,
+			AllowPublicClients: cfg.Server.AllowPublicClients,
+			IPLimiter:          ratelimit.New(cfg.Limits.IPRate, cfg.Limits.IPBurst, nil),
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return reqCtx },
+		// No ReadTimeout: its deadline would outlive the WebSocket hijack.
+		IdleTimeout: 2 * time.Minute,
+		BaseContext: func(net.Listener) context.Context { return reqCtx },
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()

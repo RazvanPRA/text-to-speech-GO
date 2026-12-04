@@ -57,6 +57,10 @@ type Server struct {
 	WriteTimeout  time.Duration `yaml:"writeTimeout"`  // one frame
 	ProgressEvery time.Duration `yaml:"progressEvery"` // job.progress throttle per job
 	SweepEvery    time.Duration `yaml:"sweepEvery"`    // re-check undelivered chapters without an event
+	// AllowPublicClients accepts clients whose address is not private
+	// (loopback, RFC 1918, link-local, IPv6 ULA). Off by default: the server
+	// is for the LAN only.
+	AllowPublicClients bool `yaml:"allowPublicClients"`
 }
 
 // Queue configures the synthesis workers (internal/scheduler).
@@ -85,6 +89,10 @@ type Limits struct {
 	ChaptersInFlight int `yaml:"chaptersInFlight"`
 	MaxActiveJobs    int `yaml:"maxActiveJobs"`   // open + queued jobs per device
 	MaxMessageBytes  int `yaml:"maxMessageBytes"` // one WebSocket message (a whole chapter)
+	// Per client IP, for /v1/ws upgrades and every /v1 HTTP route: a token
+	// bucket refilled at IPRate per second, holding at most IPBurst.
+	IPRate  float64 `yaml:"ipRate"`
+	IPBurst int     `yaml:"ipBurst"`
 }
 
 // Default returns the configuration used when nothing is set.
@@ -103,6 +111,8 @@ func Default() Config {
 			ChaptersInFlight: 2,
 			MaxActiveJobs:    4,
 			MaxMessageBytes:  16 << 20,
+			IPRate:           1,
+			IPBurst:          20,
 		},
 		Server: Server{
 			HelloTimeout: 5 * time.Second, PingInterval: 30 * time.Second, WriteTimeout: 30 * time.Second,
@@ -168,6 +178,7 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 		"ABV_CHAPTERS_IN_FLIGHT": &cfg.Limits.ChaptersInFlight,
 		"ABV_MAX_ACTIVE_JOBS":    &cfg.Limits.MaxActiveJobs,
 		"ABV_MAX_MESSAGE_BYTES":  &cfg.Limits.MaxMessageBytes,
+		"ABV_IP_BURST":           &cfg.Limits.IPBurst,
 		"ABV_SHERPA_INSTANCES":   &cfg.Sherpa.Instances,
 		"ABV_SHERPA_THREADS":     &cfg.Sherpa.NumThreads,
 		"ABV_QUEUE_MAX_ATTEMPTS": &cfg.Queue.MaxAttempts,
@@ -209,6 +220,20 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 			}
 		}
 	}
+	if v, ok := lookup("ABV_IP_RATE"); ok && v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return fmt.Errorf("ABV_IP_RATE: %w", err)
+		}
+		cfg.Limits.IPRate = f
+	}
+	if v, ok := lookup("ABV_ALLOW_PUBLIC_CLIENTS"); ok && v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("ABV_ALLOW_PUBLIC_CLIENTS: %w", err)
+		}
+		cfg.Server.AllowPublicClients = b
+	}
 	if v, ok := lookup("ABV_AUDIO_CAP_GB"); ok && v != "" {
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil {
@@ -227,6 +252,9 @@ func (c Config) Validate() error {
 	if c.Limits.MaxSentenceChars <= 0 || c.Limits.MaxJobSentences <= 0 ||
 		c.Limits.MaxConnections <= 0 || c.Limits.ChaptersInFlight <= 0 || c.Limits.MaxActiveJobs <= 0 || c.Limits.MaxMessageBytes <= 0 {
 		return errors.New("limits must be positive")
+	}
+	if !(c.Limits.IPRate > 0) || c.Limits.IPBurst < 1 {
+		return errors.New("limits: ipRate must be > 0 and ipBurst >= 1") // !(x > 0) also rejects NaN
 	}
 	if c.Sherpa.Instances < 0 || c.Sherpa.NumThreads < 0 {
 		return errors.New("sherpa: instances and numThreads must be >= 0")

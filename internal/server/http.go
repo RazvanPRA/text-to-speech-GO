@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/RazvanPRA/text-to-speech-GO/internal/netguard"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/ratelimit"
 )
 
 // Health reports the status of a dependency for /healthz.
@@ -24,6 +27,11 @@ type Options struct {
 	CheckTimeout time.Duration // per /healthz request; default 2s
 	Hub          *Hub          // nil without a database: /v1/ws answers 503
 	API          *APIOptions   // nil without a database: the other /v1 routes answer 503
+	// AllowPublicClients turns off the private-address check (netguard).
+	AllowPublicClients bool
+	// IPLimiter rate-limits /v1 requests and /v1/ws upgrades per client IP;
+	// nil disables it.
+	IPLimiter *ratelimit.Limiter
 }
 
 // NewHandler returns the root HTTP handler.
@@ -41,7 +49,12 @@ func NewHandler(o Options) http.Handler {
 		})
 	}
 	registerAPI(mux, o.API)
-	return mux
+	return netguard.Middleware(mux, netguard.Options{
+		AllowPublic: o.AllowPublicClients,
+		Limiter:     o.IPLimiter,
+		Limited:     netguard.UnderV1,
+		Log:         o.Logger,
+	})
 }
 
 type healthResponse struct {
