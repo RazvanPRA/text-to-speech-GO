@@ -16,36 +16,48 @@ import (
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store/pgstore"
 )
 
-// runDevice: abook-voice device add <name> | list | remove <id>. Until
-// pairing arrives (S7), this is how a phone or the CLI client gets a token.
-// The token is printed once; only its SHA-256 is stored.
+// runDevice: abook-voice device add <name> | list | remove <id>. Phones
+// pair with `abook-voice pair`; `add` stays for development and the CLI
+// client. The token is printed once; only its SHA-256 is stored. `remove`
+// also drops the device's open connection on every server (NOTIFY).
 func runDevice(ctx context.Context, args []string, out io.Writer) error {
 	action, rest := splitAction(args)
-	cfg, err := config.Load(os.Getenv("ABV_CONFIG"))
+	_, st, closeStore, err := openStore(ctx)
 	if err != nil {
 		return err
 	}
+	defer closeStore()
+	return deviceAction(ctx, st, action, rest, out)
+}
+
+// openStore loads the config and opens the migrated database, for the
+// commands that run next to the server (device, pair).
+func openStore(ctx context.Context) (config.Config, *pgstore.Store, func(), error) {
+	cfg, err := config.Load(os.Getenv("ABV_CONFIG"))
+	if err != nil {
+		return cfg, nil, nil, err
+	}
 	if cfg.DatabaseURL == "" {
-		return errors.New("ABV_DATABASE_URL is not set")
+		return cfg, nil, nil, errors.New("ABV_DATABASE_URL is not set")
 	}
 	octx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	pool, err := db.Open(octx, cfg.DatabaseURL)
 	if err != nil {
-		return err
+		return cfg, nil, nil, err
 	}
-	defer pool.Close()
 	if err := db.Migrate(octx, pool); err != nil {
-		return err
+		pool.Close()
+		return cfg, nil, nil, err
 	}
-	return deviceAction(ctx, pgstore.New(pool), action, rest, out)
+	return cfg, pgstore.New(pool), pool.Close, nil
 }
 
 func deviceAction(ctx context.Context, st store.DeviceStore, action string, rest []string, out io.Writer) error {
 	switch action {
 	case "add":
-		name := strings.TrimSpace(strings.Join(rest, " "))
-		if name == "" || len(name) > 100 {
+		name, err := auth.CleanName(strings.Join(rest, " "))
+		if err != nil {
 			return errors.New("usage: device add <name> (1..100 characters)")
 		}
 		tok, hash, err := auth.NewToken()

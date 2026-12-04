@@ -1,6 +1,6 @@
 // Package auth issues and checks device tokens. A token is 32 random bytes,
 // base64url-encoded; the server stores only its SHA-256 (devices.token_hash).
-// Pairing by code or QR code (S7) builds on these helpers.
+// Pairing (S7) exchanges a short-lived 6-digit code for a new token.
 package auth
 
 import (
@@ -10,6 +10,11 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"math/big"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store"
 )
@@ -60,4 +65,81 @@ func Authenticate(ctx context.Context, devices store.DeviceStore, token string) 
 		return store.Device{}, err
 	}
 	return d, nil
+}
+
+// Pairing parameters (docs/protocol.md, "Pairing").
+const (
+	PairCodeDigits  = 6
+	PairTTL         = 5 * time.Minute
+	PairMaxFailures = 5   // wrong codes, in total, that burn the pending code
+	MaxDeviceName   = 100 // characters
+)
+
+// ErrBadCode means the code is malformed, wrong, expired, used or burned.
+// The caller cannot tell which, on purpose.
+var ErrBadCode = store.ErrBadCode
+
+// ErrBadName rejects an empty, too long or invalid device name.
+var ErrBadName = errors.New("bad device name")
+
+// NewPairCode returns a uniformly random 6-digit code.
+func NewPairCode() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%06d", n.Int64()), nil
+}
+
+// HashCode is the stored form of a pairing code.
+func HashCode(code string) []byte {
+	h := sha256.Sum256([]byte("abook-voice pair " + code))
+	return h[:]
+}
+
+// ValidCode reports whether code is exactly six ASCII digits.
+func ValidCode(code string) bool {
+	if len(code) != PairCodeDigits {
+		return false
+	}
+	for _, c := range []byte(code) {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// CleanName trims a device name and checks it: 1..MaxDeviceName
+// characters of valid text.
+func CleanName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > MaxDeviceName || !store.ValidText(name) {
+		return "", ErrBadName
+	}
+	return name, nil
+}
+
+// Pair redeems code for a new device called name and returns it with its
+// token, which is never stored. A malformed code is refused without
+// touching the store (it does not count towards the burn).
+func Pair(ctx context.Context, devices store.DeviceStore, code, name string, now time.Time) (store.Device, string, error) {
+	name, err := CleanName(name)
+	if err != nil {
+		return store.Device{}, "", err
+	}
+	if !ValidCode(code) {
+		return store.Device{}, "", ErrBadCode
+	}
+	tok, hash, err := NewToken()
+	if err != nil {
+		return store.Device{}, "", err
+	}
+	d, err := devices.RedeemPairing(ctx, store.PairRedeem{
+		CodeHash: HashCode(code), Name: name, TokenHash: hash, MaxFailures: PairMaxFailures, Now: now,
+	})
+	if err != nil {
+		return store.Device{}, "", err
+	}
+	return d, tok, nil
 }

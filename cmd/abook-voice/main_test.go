@@ -35,10 +35,10 @@ func TestRunUnknownShowsUsage(t *testing.T) {
 
 func TestStubReportsMilestone(t *testing.T) {
 	var out, errb bytes.Buffer
-	if code := run(context.Background(), []string{"pair"}, &out, &errb); code != 1 {
+	if code := run(context.Background(), []string{"bench"}, &out, &errb); code != 1 {
 		t.Fatalf("code %d", code)
 	}
-	if !strings.Contains(errb.String(), "S7") {
+	if !strings.Contains(errb.String(), "S9") {
 		t.Fatalf("got %s", errb.String())
 	}
 }

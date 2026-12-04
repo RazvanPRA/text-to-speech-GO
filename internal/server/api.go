@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,7 +16,9 @@ import (
 	"github.com/RazvanPRA/text-to-speech-GO/internal/auth"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/config"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/engine"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/netguard"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/protocol"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/ratelimit"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store"
 )
 
@@ -40,9 +44,17 @@ type APIOptions struct {
 	MaxGainDB    float64
 	SynthTimeout time.Duration // one /v1/synthesize, waiting for an instance included
 	Log          *slog.Logger
+	Version      string // "abook-voice/<Version>" in the pair response
+	// PairLimiter is the stricter per-IP bucket of POST /v1/pair; nil
+	// disables it (the IP limiter of NewHandler still applies).
+	PairLimiter *ratelimit.Limiter
+	Now         func() time.Time // pairing expiry; nil means time.Now
 }
 
-const maxSynthBody = 64 << 10
+const (
+	maxSynthBody = 64 << 10
+	maxPairBody  = 1 << 10
+)
 
 type apiError struct {
 	Error string `json:"error"`
@@ -59,6 +71,13 @@ func registerAPI(mux *http.ServeMux, o *APIOptions) {
 		"GET /v1/models":      apiModels,
 		"POST /v1/synthesize": apiSynthesize,
 		"GET /v1/jobs":        apiJobs,
+	}
+	if o == nil {
+		mux.HandleFunc("POST /v1/pair", func(w http.ResponseWriter, _ *http.Request) {
+			fail(w, http.StatusServiceUnavailable, "no_database")
+		})
+	} else {
+		mux.HandleFunc("POST /v1/pair", o.pair) // no token: this is how a device gets one
 	}
 	for pattern, h := range routes {
 		if o == nil {
@@ -93,6 +112,45 @@ func (o *APIOptions) authenticated(h func(*APIOptions, store.Device, http.Respon
 		}
 		h(o, d, w, r)
 	}
+}
+
+// pair exchanges a pairing code for a device token. The code never
+// appears in a log; a refusal does not say why (wrong, expired, burned).
+func (o *APIOptions) pair(w http.ResponseWriter, r *http.Request) {
+	if o.PairLimiter != nil {
+		addr, _ := netguard.ClientAddr(r)
+		if ok, wait := o.PairLimiter.Allow(addr.String()); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(max(int(math.Ceil(wait.Seconds())), 1)))
+			fail(w, http.StatusTooManyRequests, protocol.CodeRateLimited)
+			return
+		}
+	}
+	var req protocol.PairRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPairBody)).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, protocol.CodeBadMessage)
+		return
+	}
+	now := time.Now
+	if o.Now != nil {
+		now = o.Now
+	}
+	d, tok, err := auth.Pair(r.Context(), o.Store, req.Code, req.Name, now())
+	switch {
+	case errors.Is(err, auth.ErrBadName):
+		fail(w, http.StatusBadRequest, protocol.CodeBadMessage)
+		return
+	case errors.Is(err, auth.ErrBadCode):
+		o.log().Warn("pairing refused", "remote", r.RemoteAddr)
+		fail(w, http.StatusUnauthorized, protocol.CodeInvalidCode)
+		return
+	case err != nil:
+		o.log().Error("pairing", "err", err)
+		fail(w, http.StatusServiceUnavailable, protocol.CodeInternal)
+		return
+	}
+	o.log().Info("paired device", "device", d.ID, "remote", r.RemoteAddr)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, protocol.PairResponse{Token: tok, DeviceID: d.ID, Server: "abook-voice/" + o.Version, Protocol: protocol.Version})
 }
 
 func (o *APIOptions) log() *slog.Logger {

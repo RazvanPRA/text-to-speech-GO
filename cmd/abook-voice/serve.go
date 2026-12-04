@@ -99,7 +99,8 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 		})
 		api = &server.APIOptions{
 			Store: pgst, Engines: deps.engines, Limits: cfg.Limits, PeakDB: cfg.Audio.PeakDB, MaxGainDB: cfg.Audio.MaxGainDB,
-			SynthTimeout: cfg.Queue.SynthTimeout, Log: log,
+			SynthTimeout: cfg.Queue.SynthTimeout, Log: log, Version: version,
+			PairLimiter: ratelimit.New(float64(cfg.Limits.PairPerMinute)/60, cfg.Limits.PairPerMinute, nil),
 		}
 		stopQueue, err := startQueue(ctx, cfg, log, pool, pgst, deps.engines, as, hub)
 		if err != nil {

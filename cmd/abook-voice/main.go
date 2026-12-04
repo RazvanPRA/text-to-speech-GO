@@ -28,10 +28,10 @@ func commands() []command {
 		{"healthcheck", "probe /healthz (used by the Docker healthcheck)", runHealthcheck},
 		{"migrate", "up | down --yes | status of the database schema", runMigrate},
 		{"models", "list | fetch [--force] [id...] | verify [id...] | install-archive <id> <file>", runModels},
-		{"device", "add <name> | list | remove <id>: device tokens (until pairing in S7)", runDevice},
+		{"device", "add <name> | list | remove <id>: device tokens (remove also disconnects the device)", runDevice},
 		{"say", "synthesize one text to a WAV: say [-m kokoro] [-v af_heart] [-o f.wav] \"text\"", runSay},
 		{"client", "submit a text file over /v1/ws and store the audio like the phone (resumes)", runClient},
-		{"pair", "show a pairing code and QR for the phone (S7)", stub("S7")},
+		{"pair", "show a one-time pairing code and QR for the phone: pair [-host ip] [-port n] [-json]", runPair},
 		{"bench", "measure RTF per model (S9)", stub("S9")},
 		{"version", "print the version", runVersion},
 	}

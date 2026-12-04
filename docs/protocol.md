@@ -19,7 +19,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 ## Connection and authentication
 
 - The first message must be `hello`, within **5 s** (`server.helloTimeout`). Otherwise the server sends `error{hello_timeout}` and closes.
-- `token` identifies the device. In S6 it comes from `abook-voice device add <name>` (pairing by QR code arrives in S7). The server stores only the token's SHA-256. A wrong token gets `error{unauthorized}`.
+- `token` identifies the device. The phone gets it by pairing (see "Pairing"); `abook-voice device add <name>` also makes one, for development. The server stores only the token's SHA-256. A wrong token gets `error{unauthorized}`.
 - `formats` lists the audio formats the client can store, in order of preference. If it does not contain the server's format (`audio.format`, `aac` by default), the server sends `error{unsupported_format}`. The server stores one format and never transcodes.
 - There is **one connection per device**. A new `hello` with the same token closes the older connection with `error{replaced}`.
 - There are at most `limits.maxConnections` (4) authenticated connections. A further one gets `error{busy}`.
@@ -207,16 +207,43 @@ Send it only after **every** file of the chapter is safely stored. Every pushed 
 
 ## HTTP
 
-Every route except `/healthz` needs `Authorization: Bearer <token>` (the same token as `hello`).
+Every route except `/healthz` and `POST /v1/pair` needs `Authorization: Bearer <token>` (the same token as `hello`).
 
 | Route | Result |
 | --- | --- |
 | `GET /healthz` | `{"status":"ok"}`, or 503 with failing checks |
+| `POST /v1/pair` | exchanges a pairing code for a device token; see "Pairing" |
 | `GET /v1/models` | `{"models":[…]}`, as in `welcome.models` |
 | `POST /v1/synthesize` | body `{"model","voice","text","lang"}`, returns `audio/wav` (PCM16 mono at the model's rate); the text follows the sentence rules above |
 | `GET /v1/jobs` | `{"jobs":[{"jobId","bookId","model","voice","status","done","total","chapters":{"pending":n,"ready":n,…}}]}` for the caller's device |
 
 Errors are `{"error":"<code>"}`: 401 `unauthorized`; 403 `forbidden` and 429 `rate_limited` (see below); 400 `bad_message`, `invalid_text` or `empty_text`; 404 `unknown_model` or `unknown_voice`; 413 `too_large` (the body is capped at 64 KiB); 500 `engine` or `audio`; 503 `timeout`, `internal` or `no_database` (the server runs without a database). The `/v1/synthesize` audio is normalized like queued audio and never cached.
+
+### Pairing
+
+1. On the PC, `abook-voice pair` (`./dev.sh pair`) creates a **6-digit code** and shows it with a QR code of
+   ```
+   abook://voice-server?host=192.168.1.10&port=7878&code=042137
+   ```
+   `host` is the PC's LAN IP (`HOST_LAN_IP`), `port` the published port. The code is stored only as a hash.
+2. The phone scans the QR code (or the user types host, port and code) and sends:
+   ```json
+   POST /v1/pair
+   {"code":"042137","name":"Pixel 7"}
+   ```
+   `code` is exactly six ASCII digits; `name` is 1..100 characters and labels the device in `abook-voice device list`.
+3. The server answers once:
+   ```json
+   {"token":"<base64url>","deviceId":"<uuid>","server":"abook-voice/0.7.0","protocol":1}
+   ```
+   The phone keeps `token` in private storage (never in a backup) and sends it in `hello` and as `Bearer`. It is never shown again.
+
+Rules:
+- A code works **once** and expires after **5 minutes**. Only one code exists at a time: running `pair` again replaces it.
+- After **5 wrong codes in total** (from any client) the pending code is burned, and the owner runs `pair` again.
+- `POST /v1/pair` is also limited to `limits.pairPerMinute` (5) per client IP, besides the general IP limit.
+- Errors: 400 `bad_message` (bad JSON, body over 1 KiB, bad name); 401 `invalid_code` (malformed, wrong, expired, used or burned: the client cannot tell which); 429 `rate_limited`; 503 `internal` or `no_database`. A malformed code does not count towards the 5.
+- Removing a device (`abook-voice device remove <id>`) invalidates its token at once.
 
 ### Network guards
 

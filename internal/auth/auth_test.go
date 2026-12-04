@@ -3,7 +3,9 @@ package auth
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/store/memstore"
@@ -67,5 +69,64 @@ func TestAuthenticateStoreErrorIsNotUnauthorized(t *testing.T) {
 	_, err := Authenticate(context.Background(), failing{}, tok)
 	if err == nil || errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestPairCodes(t *testing.T) {
+	seen := map[string]bool{}
+	for range 200 {
+		c, err := NewPairCode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ValidCode(c) {
+			t.Fatalf("code %q", c)
+		}
+		seen[c] = true
+	}
+	if len(seen) < 190 {
+		t.Fatalf("only %d distinct codes in 200", len(seen))
+	}
+	for _, bad := range []string{"", "12345", "1234567", "12345a", "١٢٣٤٥٦", " 12345"} {
+		if ValidCode(bad) {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if string(HashCode("123456")) == string(HashCode("123457")) || len(HashCode("1")) != 32 {
+		t.Fatal("code hash")
+	}
+}
+
+func TestPair(t *testing.T) {
+	ctx := context.Background()
+	st := memstore.New(nil)
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	if _, err := st.CreatePairing(ctx, HashCode("123456"), now.Add(PairTTL)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "   ", strings.Repeat("é", MaxDeviceName+1), "a\x00b"} {
+		if _, _, err := Pair(ctx, st, "123456", name, now); !errors.Is(err, ErrBadName) {
+			t.Errorf("name %q: %v", name, err)
+		}
+	}
+	// A malformed code does not count as a failure.
+	for range PairMaxFailures + 1 {
+		if _, _, err := Pair(ctx, st, "12x456", "Pixel", now); !errors.Is(err, ErrBadCode) {
+			t.Fatalf("malformed: %v", err)
+		}
+	}
+	d, tok, err := Pair(ctx, st, "123456", "  Pixel 7 ", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Name != "Pixel 7" {
+		t.Fatalf("name %q", d.Name)
+	}
+	got, err := Authenticate(ctx, st, tok)
+	if err != nil || got.ID != d.ID {
+		t.Fatalf("paired token: %+v %v", got, err)
+	}
+	if _, _, err := Pair(ctx, st, "123456", "again", now); !errors.Is(err, ErrBadCode) {
+		t.Fatalf("reuse: %v", err)
 	}
 }

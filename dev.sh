@@ -37,6 +37,7 @@ case "$cmd" in
           mkdir -p out
           MSYS_NO_PATHCONV=1 compose run --rm --no-deps -v "$(pwd -W 2>/dev/null || pwd)/out:/out" -w /out server say "$@" ;;
   device) compose exec -T server abook-voice device "$@" ;;   # add <name> | list | remove <id> (stack must be up)
+  pair)   compose exec server abook-voice pair "$@" ;;        # one-time code + QR for the phone (stack must be up; needs HOST_LAN_IP)
   client) # -f book.txt (put it in ./out), ABV_TOKEN=<t> in the env [-m kokoro] [-v af_heart]; audio lands in ./out/<book>/; text is never printed
           mkdir -p out
           MSYS_NO_PATHCONV=1 compose run --rm --no-deps -e ABV_TOKEN -v "$(pwd -W 2>/dev/null || pwd)/out:/out" -w /out server client -url ws://server:7878/v1/ws "$@" ;;
@@ -52,7 +53,8 @@ usage: ./dev.sh <command>
   e2e                                            end-to-end: client and server killed mid-job (fake engine)
   models [list|fetch|verify] [id...]             manage voice models in the models volume
   say [-m kokoro] [-v af_heart] -f f.txt | -- "text"  synthesize to ./out/ (WAV; put book text in a file in ./out)
-  device add <name> | list | remove <id>         device tokens (until pairing in S7; stack must be up)
+  pair [-host ip] [-json]                        one-time pairing code + QR for the phone (stack must be up)
+  device add <name> | list | remove <id>         device tokens for dev/CLI; remove disconnects the device
   client -f book.txt [-m kokoro] (ABV_TOKEN=..)  reference client: submit ./out/book.txt, audio in ./out/<book>/
 EOF
     ;;

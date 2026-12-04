@@ -28,6 +28,7 @@ limits:
   maxMessageBytes: 16777216   # one WebSocket message, i.e. one chapter (ABV_MAX_MESSAGE_BYTES)
   ipRate: 1                   # per client IP: /v1 requests and /v1/ws upgrades per second (ABV_IP_RATE)
   ipBurst: 20                 # per client IP: requests allowed at once (ABV_IP_BURST)
+  pairPerMinute: 5            # per client IP: POST /v1/pair attempts (ABV_PAIR_PER_MINUTE)
 server:                       # WebSocket hub (/v1/ws)
   helloTimeout: 5s            # the first message must be hello (ABV_HELLO_TIMEOUT)
   pingInterval: 30s           # keep-alive (ABV_PING_INTERVAL)

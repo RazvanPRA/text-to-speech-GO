@@ -75,6 +75,26 @@ const (
 // scheduler unchanged.
 const CodeAudioMissing = "audio_missing"
 
+// HTTP error codes of POST /v1/pair (besides bad_message and internal).
+const (
+	CodeInvalidCode = "invalid_code" // wrong, expired, used or burned pairing code
+	CodeRateLimited = "rate_limited" // too many requests; see Retry-After
+)
+
+// PairRequest is the body of POST /v1/pair (HTTP, not a WebSocket message).
+type PairRequest struct {
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+// PairResponse answers a successful pairing. The token is shown only here.
+type PairResponse struct {
+	Token    string `json:"token"`
+	DeviceID string `json:"deviceId"`
+	Server   string `json:"server"`
+	Protocol int    `json:"protocol"`
+}
+
 // Message is any control message.
 type Message interface {
 	MessageType() string

@@ -225,6 +225,7 @@ func TestSecurityDefaultsAndEnv(t *testing.T) {
 		func(c *Config) { c.Limits.IPRate = 0 },
 		func(c *Config) { c.Limits.IPRate = math.NaN() },
 		func(c *Config) { c.Limits.IPBurst = 0 },
+		func(c *Config) { c.Limits.PairPerMinute = 0 },
 	} {
 		c := Default()
 		bad(&c)

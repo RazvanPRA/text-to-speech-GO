@@ -3,6 +3,7 @@ package protocol
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"os"
@@ -94,6 +95,20 @@ func TestGoldenMessages(t *testing.T) {
 	}
 	if len(seen) != 15 {
 		t.Errorf("samples cover %d message types, want 15", len(seen))
+	}
+}
+
+// The pairing bodies are HTTP JSON, pinned like the messages.
+func TestGoldenPairBodies(t *testing.T) {
+	for name, v := range map[string]any{
+		"pair.request.json":  PairRequest{Code: "042137", Name: "Pixel 7"},
+		"pair.response.json": PairResponse{Token: "q3V1u0bN6m2lYcQpXw8vR4sT7aZk9eJdHf5gLiOyU1M", DeviceID: "3f2c9a4e-7b1d-4c8e-9f60-1a2b3c4d5e6f", Server: "abook-voice/0.7.0", Protocol: 1},
+	} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		golden(t, name, append(b, '\n'))
 	}
 }
 
