@@ -145,14 +145,7 @@ func (c *conn) welcome() (protocol.Welcome, error) {
 			MaxSentenceChars: o.Limits.MaxSentenceChars, MaxJobSentences: o.Limits.MaxJobSentences,
 			MaxActiveJobs: o.Limits.MaxActiveJobs, MaxMessageBytes: o.Limits.MaxMessageBytes,
 		},
-		Models: []protocol.Model{}, Jobs: []protocol.JobState{},
-	}
-	for _, m := range o.Models.Models() {
-		pm := protocol.Model{ID: m.ID, Kind: string(m.Kind), App: m.App, Voices: []protocol.Voice{}}
-		for _, v := range m.Voices {
-			pm.Voices = append(pm.Voices, protocol.Voice{Key: v.Key, Name: v.Name, Languages: v.Languages, SampleRate: v.SampleRate})
-		}
-		w.Models = append(w.Models, pm)
+		Models: protocolModels(o.Models), Jobs: []protocol.JobState{},
 	}
 	jobs, err := o.Store.ListJobsByDevice(c.ctx, c.device.ID)
 	if err != nil {

@@ -63,7 +63,10 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var hub *server.Hub
+	var (
+		hub *server.Hub
+		api *server.APIOptions
+	)
 	if pool != nil {
 		defer pool.Close()
 		deps.checks = append(deps.checks, db.Health{Pool: pool})
@@ -93,6 +96,10 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 			Store: pgst, Audio: as, Models: deps.engines, Format: audio.Format(cfg.Audio.Format),
 			Limits: cfg.Limits, Server: cfg.Server, Version: version, Log: log,
 		})
+		api = &server.APIOptions{
+			Store: pgst, Engines: deps.engines, Limits: cfg.Limits, PeakDB: cfg.Audio.PeakDB, MaxGainDB: cfg.Audio.MaxGainDB,
+			SynthTimeout: cfg.Queue.SynthTimeout, Log: log,
+		}
 		stopQueue, err := startQueue(ctx, cfg, log, pool, pgst, deps.engines, as, hub)
 		if err != nil {
 			return err
@@ -105,7 +112,7 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 	defer cancelReqs()
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           server.NewHandler(server.Options{Version: version, Logger: log, Checks: deps.checks, Hub: hub}),
+		Handler:           server.NewHandler(server.Options{Version: version, Logger: log, Checks: deps.checks, Hub: hub, API: api}),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return reqCtx },
 	}

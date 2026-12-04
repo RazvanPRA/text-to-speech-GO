@@ -23,6 +23,7 @@ type Options struct {
 	Checks       []Health
 	CheckTimeout time.Duration // per /healthz request; default 2s
 	Hub          *Hub          // nil without a database: /v1/ws answers 503
+	API          *APIOptions   // nil without a database: the other /v1 routes answer 503
 }
 
 // NewHandler returns the root HTTP handler.
@@ -36,9 +37,10 @@ func NewHandler(o Options) http.Handler {
 		mux.Handle("GET /v1/ws", o.Hub)
 	} else {
 		mux.HandleFunc("GET /v1/ws", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "no_database"})
+			fail(w, http.StatusServiceUnavailable, "no_database")
 		})
 	}
+	registerAPI(mux, o.API)
 	return mux
 }
 

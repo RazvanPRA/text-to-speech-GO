@@ -204,4 +204,4 @@ Every route except `/healthz` needs `Authorization: Bearer <token>` (the same to
 | `POST /v1/synthesize` | body `{"model","voice","text","lang"}`, returns `audio/wav` (PCM16 mono at the model's rate); the text follows the sentence rules above |
 | `GET /v1/jobs` | `{"jobs":[{"jobId","bookId","model","voice","status","done","total","chapters":{"pending":n,"ready":n,…}}]}` for the caller's device |
 
-Errors are `{"error":"<code>"}` with status 400, 401, 404, 413 or 503.
+Errors are `{"error":"<code>"}`: 401 `unauthorized`; 400 `bad_message`, `invalid_text` or `empty_text`; 404 `unknown_model` or `unknown_voice`; 413 `too_large` (the body is capped at 64 KiB); 500 `engine` or `audio`; 503 `timeout`, `internal` or `no_database` (the server runs without a database). The `/v1/synthesize` audio is normalized like queued audio and never cached.
