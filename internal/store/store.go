@@ -8,6 +8,8 @@ import (
 	"context"
 	"crypto/sha1" //nolint:gosec // SHA-1 of the text is the phone's cache key, not a security primitive
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -20,6 +22,8 @@ var (
 	ErrConflict   = errors.New("conflict")
 	// ErrInvalidText rejects sentences that are not valid UTF-8 or contain NUL.
 	ErrInvalidText = errors.New("invalid sentence text")
+	// ErrInvalidPriority rejects a priority outside now..prepare.
+	ErrInvalidPriority = errors.New("invalid priority")
 )
 
 // Priority orders work: lower runs first.
@@ -101,6 +105,7 @@ type Chapter struct {
 	SentenceCount int
 	Done          int
 	Bytes         int64
+	Boost         *Priority // overrides the job's priority for this chapter
 	ReadyAt       *time.Time
 	DeliveredAt   *time.Time
 }
@@ -113,11 +118,51 @@ type SentenceInput struct {
 
 // Sentence is a stored sentence. Text is "" and HasText false once purged.
 type Sentence struct {
+	Idx       int
+	TextSHA1  [20]byte
+	Text      string
+	HasText   bool
+	Status    string
+	Attempts  int
+	ErrorCode string
+}
+
+// Claim is one sentence checked out of the queue for synthesis. Attempt
+// fences it: completing, retrying, failing or releasing a claim whose
+// attempt is no longer current (cancelled, recovered) changes nothing.
+type Claim struct {
+	JobID    string
+	Chapter  int
 	Idx      int
-	TextSHA1 [20]byte
+	Attempt  int
 	Text     string
 	HasText  bool
-	Status   string
+	TextSHA1 [20]byte
+	Model    string
+	Voice    string
+	Lang     string
+}
+
+// String never shows the text, only its sha1 and length.
+func (c Claim) String() string {
+	return fmt.Sprintf("%s/%d/%d#%d text=sha1:%x/len:%d", c.JobID, c.Chapter, c.Idx, c.Attempt, c.TextSHA1, len(c.Text))
+}
+
+// LogValue keeps slog from printing the text.
+func (c Claim) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
+// Settled reports what finishing one sentence did to its chapter and job.
+type Settled struct {
+	Changed       bool          // false: the claim was stale, nothing was recorded
+	ChapterDone   int           // sentences of the chapter synthesized so far
+	ChapterTotal  int           // sentences in the chapter
+	JobDone       int           // sentences of the job synthesized so far
+	JobTotal      int           // sentences in the job
+	ChapterStatus ChapterStatus // ready or failed once ChapterSettled
+	// ChapterSettled is true exactly once per chapter: when its last
+	// sentence finished. JobFinished likewise for the job (queued → done).
+	ChapterSettled bool
+	JobFinished    bool
 }
 
 // CacheEntry describes one content-addressed audio file.
@@ -152,7 +197,9 @@ type JobStore interface {
 	// chapter is a no-op. Fails with ErrJobNotOpen after CloseJob and with
 	// ErrInvalidText (nothing stored) for invalid UTF-8 or a NUL byte.
 	AddChapter(ctx context.Context, jobID string, chapter int, sentences []SentenceInput) error
-	// CloseJob moves an open job to queued and counts its sentences.
+	// CloseJob moves an open job to queued, counts its sentences and wakes
+	// the workers. Chapters without sentences are ready at once, and a job
+	// without sentences is done at once.
 	CloseJob(ctx context.Context, jobID string) (Job, error)
 	// CancelJob cancels an open or queued job and purges all of its text.
 	// It is a no-op for a done or already cancelled job.
@@ -188,6 +235,34 @@ type CacheStore interface {
 	DeleteCacheEntry(ctx context.Context, key [32]byte, lastUsedAt time.Time) (bool, error)
 }
 
+// QueueStore is the synthesis work queue over the sentences of queued jobs.
+// One sentence is claimed at a time; nothing is held open while it is
+// synthesized. A chapter settles (ready, or failed when none of its
+// sentences succeeded) when its last sentence finishes, and the job is done
+// when no sentence of it is left; both happen exactly once.
+type QueueStore interface {
+	// ClaimNext claims the best pending sentence of a queued job of model:
+	// lowest effective priority (chapter boost, else job priority), oldest
+	// job, then reading order. Sentences waiting for a retry are skipped.
+	// ok is false when there is nothing to do.
+	ClaimNext(ctx context.Context, model string) (c Claim, ok bool, err error)
+	// CompleteClaim records the audio of a claimed sentence.
+	CompleteClaim(ctx context.Context, c Claim, cacheKey [32]byte, durationMs int) (Settled, error)
+	// RetryClaim puts a claimed sentence back, to be claimed again from notBefore.
+	RetryClaim(ctx context.Context, c Claim, code string, notBefore time.Time) (bool, error)
+	// FailClaim gives up on a claimed sentence and purges its text.
+	FailClaim(ctx context.Context, c Claim, code string) (Settled, error)
+	// ReleaseClaim puts a claimed sentence back untried (graceful shutdown):
+	// the attempt is not counted.
+	ReleaseClaim(ctx context.Context, c Claim) (bool, error)
+	// RecoverClaims runs at start-up, before any worker: claims left by a
+	// crash go back to pending, or fail (text purged) once they used
+	// maxAttempts, so a sentence that crashes the process cannot loop.
+	RecoverClaims(ctx context.Context, maxAttempts int) (requeued, failed int64, err error)
+	// BoostChapter overrides the job's priority for one chapter.
+	BoostChapter(ctx context.Context, jobID string, chapter int, p Priority) error
+}
+
 // MaintenanceStore runs the periodic clean-up.
 type MaintenanceStore interface {
 	// PurgeText removes any text left on delivered chapters and cancelled jobs.
@@ -201,6 +276,7 @@ type MaintenanceStore interface {
 type Store interface {
 	DeviceStore
 	JobStore
+	QueueStore
 	CacheStore
 	MaintenanceStore
 	Close()
@@ -210,6 +286,9 @@ type Store interface {
 func ValidText(s string) bool {
 	return utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
+
+// Valid reports whether p is one of the three priorities.
+func (p Priority) Valid() bool { return p >= PriorityNow && p <= PriorityPrepare }
 
 // TextSHA1 is the phone's cache key for a sentence (SHA-1 of the UTF-8 text).
 func TextSHA1(text string) [20]byte {

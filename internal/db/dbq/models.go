@@ -76,4 +76,5 @@ type Sentence struct {
 	Attempts   int32
 	ErrorCode  *string
 	ClaimedAt  *time.Time
+	NotBefore  *time.Time
 }

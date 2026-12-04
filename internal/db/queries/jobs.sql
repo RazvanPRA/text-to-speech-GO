@@ -68,7 +68,7 @@ WHERE job_id = $1 AND chapter = $2 AND text IS NOT NULL;
 
 -- name: ChapterTexts :many
 -- For tests and the scheduler: sentences with their (possibly purged) text.
-SELECT idx, text_sha1, text, status FROM sentences
+SELECT idx, text_sha1, text, status, attempts, error_code FROM sentences
 WHERE job_id = $1 AND chapter = $2 ORDER BY idx;
 
 -- name: TouchJob :exec

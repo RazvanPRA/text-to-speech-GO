@@ -128,11 +128,16 @@ func toJob(j dbq.Job) store.Job {
 }
 
 func toChapter(c dbq.Chapter) store.Chapter {
-	return store.Chapter{
+	out := store.Chapter{
 		JobID: c.JobID, Idx: int(c.Idx), Status: store.ChapterStatus(c.Status),
 		SentenceCount: int(c.SentenceCount), Done: int(c.Done), Bytes: c.Bytes,
 		ReadyAt: c.ReadyAt, DeliveredAt: c.DeliveredAt,
 	}
+	if c.Boost != nil {
+		b := store.Priority(*c.Boost)
+		out.Boost = &b
+	}
+	return out
 }
 
 func optString(s string) *string {
@@ -211,9 +216,26 @@ func (s *Store) AddChapter(ctx context.Context, jobID string, chapter int, sente
 
 // CloseJob implements store.JobStore.
 func (s *Store) CloseJob(ctx context.Context, jobID string) (store.Job, error) {
-	j, err := s.q.CloseJob(ctx, jobID)
+	var closed dbq.Job
+	err := s.tx(ctx, func(q *dbq.Queries) error {
+		j, err := q.CloseJob(ctx, jobID)
+		if err != nil {
+			return err
+		}
+		if err := q.SettleEmptyChapters(ctx, jobID); err != nil {
+			return err
+		}
+		if j.Total == 0 {
+			if _, err := q.FinishJob(ctx, jobID); err != nil {
+				return err
+			}
+			j.Status = string(store.JobDone)
+		}
+		closed = j
+		return q.NotifyQueue(ctx)
+	})
 	if err == nil {
-		return toJob(j), nil
+		return toJob(closed), nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return store.Job{}, err
@@ -273,7 +295,10 @@ func (s *Store) ChapterSentences(ctx context.Context, jobID string, chapter int)
 	}
 	out := make([]store.Sentence, 0, len(rows))
 	for _, r := range rows {
-		se := store.Sentence{Idx: int(r.Idx), Status: r.Status}
+		se := store.Sentence{Idx: int(r.Idx), Status: r.Status, Attempts: int(r.Attempts)}
+		if r.ErrorCode != nil {
+			se.ErrorCode = *r.ErrorCode
+		}
 		copy(se.TextSHA1[:], r.TextSha1)
 		if r.Text != nil {
 			se.Text, se.HasText = *r.Text, true

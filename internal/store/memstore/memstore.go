@@ -20,11 +20,14 @@ type chapterKey struct {
 }
 
 type sentence struct {
-	sha1     [20]byte
-	text     string
-	hasText  bool
-	status   string
-	cacheKey *[32]byte
+	sha1      [20]byte
+	text      string
+	hasText   bool
+	status    string
+	cacheKey  *[32]byte
+	attempts  int
+	errorCode string
+	notBefore time.Time // zero: claimable now
 }
 
 // Store is the in-memory store. The zero value is not usable; call New.
@@ -36,6 +39,7 @@ type Store struct {
 	chapters  map[chapterKey]store.Chapter
 	sentences map[chapterKey]map[int]*sentence
 	cache     map[[32]byte]store.CacheEntry
+	notify    func() // see OnNotify
 }
 
 var _ store.Store = (*Store)(nil)
@@ -226,6 +230,18 @@ func (s *Store) CloseJob(_ context.Context, jobID string) (store.Job, error) {
 	}
 	j.Status, j.Total, j.UpdatedAt = store.JobQueued, total, s.now()
 	s.jobs[jobID] = j
+	t := s.now()
+	for k, c := range s.chapters {
+		if k.job == jobID && c.SentenceCount == 0 && c.Status == store.ChapterPending {
+			c.Status, c.ReadyAt = store.ChapterReady, &t
+			s.chapters[k] = c
+		}
+	}
+	if total == 0 {
+		j.Status = store.JobDone
+		s.jobs[jobID] = j
+	}
+	s.notifyLocked()
 	return j, nil
 }
 
@@ -290,7 +306,8 @@ func (s *Store) ChapterSentences(_ context.Context, jobID string, chapter int) (
 	defer s.mu.Unlock()
 	out := []store.Sentence{}
 	for idx, se := range s.sentences[chapterKey{jobID, chapter}] {
-		out = append(out, store.Sentence{Idx: idx, TextSHA1: se.sha1, Text: se.text, HasText: se.hasText, Status: se.status})
+		out = append(out, store.Sentence{Idx: idx, TextSHA1: se.sha1, Text: se.text, HasText: se.hasText, Status: se.status,
+			Attempts: se.attempts, ErrorCode: se.errorCode})
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].Idx < out[b].Idx })
 	return out, nil

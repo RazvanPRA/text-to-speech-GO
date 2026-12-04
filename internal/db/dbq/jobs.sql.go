@@ -61,7 +61,7 @@ func (q *Queries) CancelJobSentences(ctx context.Context, jobID string) error {
 }
 
 const chapterTexts = `-- name: ChapterTexts :many
-SELECT idx, text_sha1, text, status FROM sentences
+SELECT idx, text_sha1, text, status, attempts, error_code FROM sentences
 WHERE job_id = $1 AND chapter = $2 ORDER BY idx
 `
 
@@ -71,10 +71,12 @@ type ChapterTextsParams struct {
 }
 
 type ChapterTextsRow struct {
-	Idx      int32
-	TextSha1 []byte
-	Text     *string
-	Status   string
+	Idx       int32
+	TextSha1  []byte
+	Text      *string
+	Status    string
+	Attempts  int32
+	ErrorCode *string
 }
 
 // For tests and the scheduler: sentences with their (possibly purged) text.
@@ -92,6 +94,8 @@ func (q *Queries) ChapterTexts(ctx context.Context, arg ChapterTextsParams) ([]C
 			&i.TextSha1,
 			&i.Text,
 			&i.Status,
+			&i.Attempts,
+			&i.ErrorCode,
 		); err != nil {
 			return nil, err
 		}
