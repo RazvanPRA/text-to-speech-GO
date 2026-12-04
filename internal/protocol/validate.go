@@ -70,3 +70,31 @@ func PriorityName(p store.Priority) string {
 		return PriorityPrepare
 	}
 }
+
+// ValidJobID reports whether s is a UUID in its canonical text form
+// (8-4-4-4-12 hex digits, either case). Job ids are unguessable this way, so
+// "not_found" for another device's job reveals nothing. The id is never
+// normalized: frames echo it byte for byte.
+func ValidJobID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !isHex(c) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}

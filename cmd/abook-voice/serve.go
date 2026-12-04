@@ -6,11 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
 	"os"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/RazvanPRA/text-to-speech-GO/internal/audio"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/audiostore"
@@ -97,6 +100,11 @@ func runServe(ctx context.Context, args []string, _ io.Writer) error {
 			Store: pgst, Audio: as, Models: deps.engines, Format: audio.Format(cfg.Audio.Format),
 			Limits: cfg.Limits, Server: cfg.Server, Version: version, Log: log,
 		})
+		// Every serve process listens for device removals (`device remove`
+		// runs in another process) and drops revoked connections at once.
+		// Without the listener the hub's sweep still catches them.
+		stopDevices := watchDevices(ctx, pool, hub, log)
+		defer stopDevices()
 		api = &server.APIOptions{
 			Store: pgst, Engines: deps.engines, Limits: cfg.Limits, PeakDB: cfg.Audio.PeakDB, MaxGainDB: cfg.Audio.MaxGainDB,
 			SynthTimeout: cfg.Queue.SynthTimeout, Log: log, Version: version,
@@ -218,4 +226,28 @@ func checkEncoder(ctx context.Context, e audio.Encoder, f audio.Format) error {
 	defer cancel()
 	_, err := e.Encode(ctx, tone, 24000, f)
 	return err
+}
+
+// watchDevices runs a lock-free listener on db.DevicesChannel that makes the
+// hub re-check its connected devices. The returned stop waits for the
+// listener before closing its connection (a pgx conn is not shared).
+func watchDevices(ctx context.Context, pool *pgxpool.Pool, hub *server.Hub, log *slog.Logger) (stop func()) {
+	l := &db.Listener{Pool: pool, Channel: db.DevicesChannel, Log: log}
+	if err := l.Connect(ctx); err != nil {
+		log.Warn("device listener unavailable; revocations wait for the sweep", "err", err)
+		return func() {}
+	}
+	lctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := l.Run(lctx, func() { hub.RecheckDevices(lctx) }); err != nil {
+			log.Warn("device listener stopped", "err", err)
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+		l.Close()
+	}
 }

@@ -50,8 +50,8 @@ func validID(s string) bool { return s != "" && len(s) <= maxIDBytes && store.Va
 
 func (c *conn) onJobOpen(m protocol.JobOpen) {
 	lim := c.h.o.Limits
-	if !validID(m.JobID) {
-		c.sendError(protocol.CodeBadMessage, "jobId must be 1..255 bytes of text", "")
+	if !protocol.ValidJobID(m.JobID) {
+		c.sendError(protocol.CodeBadMessage, "jobId must be a UUID", "")
 		return
 	}
 	prio, err := protocol.ParsePriority(m.Priority)
@@ -82,21 +82,23 @@ func (c *conn) onJobOpen(m protocol.JobOpen) {
 		c.sendError(protocol.CodeUnknownModel, "the model is not loaded on this server", m.JobID)
 		return
 	}
-	n, err := c.h.o.Store.CountActiveJobs(c.ctx, c.device.ID)
-	if err != nil {
-		c.internal("count jobs", m.JobID, err)
-		return
-	}
-	if n >= lim.MaxActiveJobs {
-		c.sendError(protocol.CodeTooManyJobs, fmt.Sprintf("at most %d open or queued jobs", lim.MaxActiveJobs), m.JobID)
-		return
-	}
+	// The quota is checked inside the insert transaction, so two
+	// connections of one device (a replace) cannot both pass it.
 	j, created, err := c.h.o.Store.CreateJob(c.ctx, store.NewJob{
 		ID: m.JobID, DeviceID: c.device.ID, BookID: m.BookID, Model: model.ID, Voice: voice,
 		Lang: m.Lang, Priority: prio, ChapterCount: m.ChapterCount,
+		Quota: store.Quota{MaxActive: lim.MaxActiveJobs, MaxPerHour: lim.MaxJobsPerHour},
 	})
-	if errors.Is(err, store.ErrConflict) {
+	switch {
+	case errors.Is(err, store.ErrConflict):
 		c.sendError(protocol.CodeNotFound, "unknown job", m.JobID)
+		return
+	case errors.Is(err, store.ErrTooManyJobs):
+		c.sendError(protocol.CodeTooManyJobs, fmt.Sprintf("at most %d open or queued jobs", lim.MaxActiveJobs), m.JobID)
+		return
+	case errors.Is(err, store.ErrJobRate):
+		c.log.Warn("job rate limited", "job", m.JobID)
+		c.sendError(protocol.CodeRateLimited, fmt.Sprintf("at most %d new jobs per hour", lim.MaxJobsPerHour), m.JobID)
 		return
 	}
 	if err != nil {

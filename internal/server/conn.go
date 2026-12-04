@@ -140,6 +140,7 @@ func (c *conn) welcome() (protocol.Welcome, error) {
 		Limits: protocol.Limits{
 			MaxSentenceChars: o.Limits.MaxSentenceChars, MaxJobSentences: o.Limits.MaxJobSentences,
 			MaxActiveJobs: o.Limits.MaxActiveJobs, MaxMessageBytes: o.Limits.MaxMessageBytes,
+			MaxJobsPerHour: o.Limits.MaxJobsPerHour,
 		},
 		Models: protocolModels(o.Models), Jobs: []protocol.JobState{},
 	}
@@ -287,6 +288,10 @@ func (c *conn) pushLoop() {
 			return
 		case <-c.kick:
 		case <-sweep.C:
+			// Covers a revocation whose NOTIFY this server missed.
+			if !c.deviceExists() {
+				return
+			}
 		}
 		if err := c.pushReady(); err != nil {
 			if c.ctx.Err() == nil {
@@ -296,6 +301,26 @@ func (c *conn) pushLoop() {
 			return
 		}
 	}
+}
+
+// deviceExists re-reads the device; a removed device is disconnected
+// with error{revoked}. A database error keeps the connection.
+func (c *conn) deviceExists() bool {
+	_, err := c.h.o.Store.DeviceByID(c.ctx, c.device.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		c.revoke()
+		return false
+	}
+	if err != nil && c.ctx.Err() == nil {
+		c.log.Warn("ws device check", "err", err)
+	}
+	return true
+}
+
+// revoke ends the connection of a removed device.
+func (c *conn) revoke() {
+	c.log.Info("ws device revoked")
+	c.shutdownWithError(protocol.CodeRevoked, "this device was removed; pair again")
 }
 
 func (c *conn) tickLoop() {

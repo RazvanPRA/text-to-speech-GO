@@ -22,7 +22,7 @@ var samples = []Message{
 	Hello{Token: "dG9rZW4", DeviceID: "pixel-7", Client: "abook-android/0.9", Protocol: 1, Formats: []string{"aac", "pcm16"}},
 	Welcome{
 		Server: "abook-voice/0.6.0", Protocol: 1, Format: "aac", ChaptersInFlight: 2,
-		Limits: Limits{MaxSentenceChars: 400, MaxJobSentences: 30000, MaxActiveJobs: 4, MaxMessageBytes: 16 << 20},
+		Limits: Limits{MaxSentenceChars: 400, MaxJobSentences: 30000, MaxActiveJobs: 4, MaxMessageBytes: 16 << 20, MaxJobsPerHour: 30},
 		Models: []Model{{ID: "kokoro-v1_0-int8", Kind: "kokoro", App: "kokoro", Voices: []Voice{
 			{Key: "af_heart", Name: "Kokoro · Heart", Languages: []string{"en-US"}, SampleRate: 24000},
 		}}},
@@ -283,5 +283,23 @@ func TestParsePriority(t *testing.T) {
 	}
 	if _, err := ParsePriority("urgent"); !errors.Is(err, store.ErrInvalidPriority) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestValidJobID(t *testing.T) {
+	for id, want := range map[string]bool{
+		"8c1f6a52-0d7e-4b8e-9a51-3c2b1e0f4d6a":   true,
+		"8C1F6A52-0D7E-4B8E-9A51-3C2B1E0F4D6A":   true,
+		"8c1f6a52-0d7e-4b8e-9a51-3c2b1e0f4d6":    false,
+		"8c1f6a52-0d7e-4b8e-9a51-3c2b1e0f4d6a0":  false,
+		"8c1f6a520d7e-4b8e-9a51-3c2b1e0f4d6a-":   false,
+		"8c1f6a52-0d7e-4b8e-9a51-3c2b1e0f4d6g":   false,
+		"{8c1f6a52-0d7e-4b8e-9a51-3c2b1e0f4d6a}": false,
+		"job-1":                                  false,
+		"":                                       false,
+	} {
+		if got := ValidJobID(id); got != want {
+			t.Errorf("%q: %v", id, got)
+		}
 	}
 }

@@ -11,6 +11,8 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/RazvanPRA/text-to-speech-GO/internal/config"
+	"github.com/RazvanPRA/text-to-speech-GO/internal/protocol"
 	"github.com/RazvanPRA/text-to-speech-GO/internal/ratelimit"
 )
 
@@ -72,6 +74,82 @@ func TestGarbageBeforeHello(t *testing.T) {
 	e := newHubEnv(t)
 	c := e.dial(t)
 	_ = c.ws.Write(context.Background(), websocket.MessageText, bytes.Repeat([]byte{0xff}, 16))
-	c.expectError("bad_hello")
+	c.expectError(protocol.CodeBadHello)
 	c.expectClosed(websocket.StatusPolicyViolation)
+}
+
+func TestRecheckKicksRemovedDevice(t *testing.T) {
+	e := newHubEnv(t)
+	d, tok := e.device(t, "phone")
+	_, tokB := e.device(t, "other")
+	c, _ := e.connect(t, tok)
+	other, _ := e.connect(t, tokB)
+	e.hub.Kick("no-such-device") // no connection: nothing happens
+	e.hub.RecheckDevices(context.Background())
+	if err := e.st.DeleteDevice(context.Background(), d.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.hub.RecheckDevices(context.Background())
+	c.expectError(protocol.CodeRevoked)
+	c.expectClosed(websocket.StatusPolicyViolation)
+	// The other device keeps its connection.
+	other.send(protocol.JobCancel{JobID: jobJ})
+	other.expectError(protocol.CodeNotFound)
+	// The removed token no longer opens a connection.
+	again := e.dial(t)
+	again.send(protocol.Hello{Token: tok, Protocol: 1, Formats: []string{"pcm16"}})
+	again.expectError(protocol.CodeUnauthorized)
+}
+
+func TestSweepDropsRemovedDevice(t *testing.T) {
+	e := newHubEnv(t, func(_ *config.Limits, s *config.Server, _ *hooked) { s.SweepEvery = 30 * time.Millisecond })
+	d, tok := e.device(t, "phone")
+	c, _ := e.connect(t, tok)
+	if err := e.st.DeleteDevice(context.Background(), d.ID); err != nil {
+		t.Fatal(err)
+	}
+	c.expectError(protocol.CodeRevoked) // no NOTIFY, no RecheckDevices: the sweep notices
+}
+
+func TestJobIDMustBeAUUID(t *testing.T) {
+	e := newHubEnv(t)
+	_, tok := e.device(t, "phone")
+	c, _ := e.connect(t, tok)
+	for _, id := range []string{"job-1", "6f1c2d3e4a5b4c6d8e7f000000000001", "6f1c2d3e-4a5b-4c6d-8e7f-00000000000g", " " + job1[1:]} {
+		c.send(protocol.JobOpen{JobID: id, BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 1})
+		if er := c.expectError(protocol.CodeBadMessage); er.JobID != "" {
+			t.Fatalf("%q echoed in the error: %+v", id, er)
+		}
+	}
+	// Upper-case hex is a UUID too, and is echoed as sent.
+	upper := strings.ToUpper(jobJ)
+	c.submit(upper, []string{"one."})
+	c.expectAccepted(upper, 1)
+}
+
+func TestJobsPerHourAreCapped(t *testing.T) {
+	e := newHubEnv(t, func(l *config.Limits, _ *config.Server, _ *hooked) { l.MaxJobsPerHour = 2 })
+	_, tok := e.device(t, "phone")
+	c, w := e.connect(t, tok)
+	if w.Limits.MaxJobsPerHour != 2 {
+		t.Fatalf("welcome limits %+v", w.Limits)
+	}
+	for _, id := range []string{job1, jobA} { // open-then-cancel still counts
+		c.send(protocol.JobOpen{JobID: id, BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 1})
+		c.send(protocol.JobCancel{JobID: id})
+	}
+	waitFor(t, "cancelled", func() bool {
+		n, _ := e.st.CountActiveJobs(context.Background(), mustDeviceID(t, e, tok))
+		return n == 0
+	})
+	c.send(protocol.JobOpen{JobID: jobJ, BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 1})
+	if er := c.expectError(protocol.CodeRateLimited); er.JobID != jobJ {
+		t.Fatalf("error %+v", er)
+	}
+	if _, err := e.st.GetJob(context.Background(), jobJ); err == nil {
+		t.Fatal("rate-limited job was created")
+	}
+	// The connection stays usable, and known jobs still answer.
+	c.send(protocol.JobOpen{JobID: job1, BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 1})
+	c.expectError(protocol.CodeNotFound) // cancelled
 }

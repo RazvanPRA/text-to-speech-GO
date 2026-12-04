@@ -178,8 +178,8 @@ func TestAPISynthesize(t *testing.T) {
 func TestAPIJobs(t *testing.T) {
 	e, h, tok := newAPI(t)
 	c, _ := e.connect(t, tok)
-	c.submit("job-1", []string{"one."}, []string{"FAIL two."})
-	c.expectAccepted("job-1", 2)
+	c.submit(job1, []string{"one."}, []string{"FAIL two."})
+	c.expectAccepted(job1, 2)
 	c.mustChapter(nil)
 	c.mustChapter(nil)
 	rec := call(h, "GET", "/v1/jobs", tok, "")
@@ -191,7 +191,7 @@ func TestAPIJobs(t *testing.T) {
 		t.Fatalf("%+v", res.Jobs)
 	}
 	j := res.Jobs[0]
-	if j.JobID != "job-1" || j.Status != "done" || j.Total != 2 || j.Done != 1 || j.Chapters["ready"] != 1 || j.Chapters["failed"] != 1 {
+	if j.JobID != job1 || j.Status != "done" || j.Total != 2 || j.Done != 1 || j.Chapters["ready"] != 1 || j.Chapters["failed"] != 1 {
 		t.Fatalf("%+v", j)
 	}
 	// Another device sees nothing.

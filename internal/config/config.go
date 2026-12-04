@@ -93,6 +93,9 @@ type Limits struct {
 	// bucket refilled at IPRate per second, holding at most IPBurst.
 	IPRate  float64 `yaml:"ipRate"`
 	IPBurst int     `yaml:"ipBurst"`
+	// MaxJobsPerHour caps the jobs one device creates per hour, cancelled
+	// ones included (open-then-cancel loops would otherwise grow the table).
+	MaxJobsPerHour int `yaml:"maxJobsPerHour"`
 	// PairPerMinute caps POST /v1/pair per client IP (burst and refill).
 	PairPerMinute int `yaml:"pairPerMinute"`
 }
@@ -116,6 +119,7 @@ func Default() Config {
 			IPRate:           1,
 			IPBurst:          20,
 			PairPerMinute:    5,
+			MaxJobsPerHour:   30,
 		},
 		Server: Server{
 			HelloTimeout: 5 * time.Second, PingInterval: 30 * time.Second, WriteTimeout: 30 * time.Second,
@@ -183,6 +187,7 @@ func applyEnv(cfg *Config, lookup lookupFunc) error {
 		"ABV_MAX_MESSAGE_BYTES":  &cfg.Limits.MaxMessageBytes,
 		"ABV_IP_BURST":           &cfg.Limits.IPBurst,
 		"ABV_PAIR_PER_MINUTE":    &cfg.Limits.PairPerMinute,
+		"ABV_MAX_JOBS_PER_HOUR":  &cfg.Limits.MaxJobsPerHour,
 		"ABV_SHERPA_INSTANCES":   &cfg.Sherpa.Instances,
 		"ABV_SHERPA_THREADS":     &cfg.Sherpa.NumThreads,
 		"ABV_QUEUE_MAX_ATTEMPTS": &cfg.Queue.MaxAttempts,
@@ -257,8 +262,8 @@ func (c Config) Validate() error {
 		c.Limits.MaxConnections <= 0 || c.Limits.ChaptersInFlight <= 0 || c.Limits.MaxActiveJobs <= 0 || c.Limits.MaxMessageBytes <= 0 {
 		return errors.New("limits must be positive")
 	}
-	if !(c.Limits.IPRate > 0) || c.Limits.IPBurst < 1 || c.Limits.PairPerMinute < 1 {
-		return errors.New("limits: ipRate must be > 0, ipBurst and pairPerMinute >= 1") // !(x > 0) also rejects NaN
+	if !(c.Limits.IPRate > 0) || c.Limits.IPBurst < 1 || c.Limits.PairPerMinute < 1 || c.Limits.MaxJobsPerHour < 1 {
+		return errors.New("limits: ipRate must be > 0, ipBurst, pairPerMinute and maxJobsPerHour >= 1") // !(x > 0) also rejects NaN
 	}
 	if c.Sherpa.Instances < 0 || c.Sherpa.NumThreads < 0 {
 		return errors.New("sherpa: instances and numThreads must be >= 0")

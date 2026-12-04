@@ -60,6 +60,7 @@ const (
 	CodeUnsupportedFormat   = "unsupported_format"
 	CodeReplaced            = "replaced"
 	CodeBusy                = "busy"
+	CodeRevoked             = "revoked" // the device was removed: pair again
 	CodeInternal            = "internal"
 
 	CodeUnknownModel = "unknown_model"
@@ -68,6 +69,8 @@ const (
 	CodeInvalidJob   = "invalid_job"
 	CodeNotFound     = "not_found"
 	CodeBadMessage   = "bad_message"
+	// CodeRateLimited (declared with the pairing codes) is also a per-job
+	// WebSocket error: too many jobs created in the last hour.
 )
 
 // Sentence error code added by the hub when stored audio cannot be read.
@@ -126,6 +129,7 @@ type Limits struct {
 	MaxJobSentences  int `json:"maxJobSentences"`
 	MaxActiveJobs    int `json:"maxActiveJobs"`
 	MaxMessageBytes  int `json:"maxMessageBytes"`
+	MaxJobsPerHour   int `json:"maxJobsPerHour"` // jobs a device may create per hour, cancelled ones included
 }
 
 // Model is a voice model the server can run now.

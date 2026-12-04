@@ -153,6 +153,39 @@ func (h *Hub) unregister(c *conn) {
 	}
 }
 
+// Kick disconnects the device's connection with error{revoked}, if it has
+// one. Call it once the device is removed.
+func (h *Hub) Kick(deviceID string) {
+	h.mu.Lock()
+	c := h.conns[deviceID]
+	h.mu.Unlock()
+	if c != nil {
+		go c.revoke()
+	}
+}
+
+// RecheckDevices kicks every connected device that no longer exists. Serve
+// calls it on each NOTIFY of db.DevicesChannel (`device remove` runs in
+// another process); the per-connection sweep is the fallback.
+func (h *Hub) RecheckDevices(ctx context.Context) {
+	h.mu.Lock()
+	ids := make([]string, 0, len(h.conns))
+	for id := range h.conns {
+		ids = append(ids, id)
+	}
+	h.mu.Unlock()
+	for _, id := range ids {
+		_, err := h.o.Store.DeviceByID(ctx, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			h.Kick(id)
+		case err != nil:
+			h.o.Log.Warn("ws device recheck", "device", id, "err", err)
+			return
+		}
+	}
+}
+
 // forgetJob drops the route of a cancelled or rejected job.
 func (h *Hub) forgetJob(jobID string) {
 	h.mu.Lock()

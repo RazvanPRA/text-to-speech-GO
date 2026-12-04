@@ -22,6 +22,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 - `token` identifies the device. The phone gets it by pairing (see "Pairing"); `abook-voice device add <name>` also makes one, for development. The server stores only the token's SHA-256. A wrong token gets `error{unauthorized}`.
 - `formats` lists the audio formats the client can store, in order of preference. If it does not contain the server's format (`audio.format`, `aac` by default), the server sends `error{unsupported_format}`. The server stores one format and never transcodes.
 - There is **one connection per device**. A new `hello` with the same token closes the older connection with `error{replaced}`.
+- **Revocation.** Removing a device closes its open connection at once with `error{revoked}` (at the latest after `server.sweepEvery`, 5 s, if the server missed the database notification).
 - There are at most `limits.maxConnections` (4) authenticated connections. A further one gets `error{busy}`.
 - The server pings every 30 s. A client that stops answering is disconnected; its work and its undelivered chapters stay.
 - One message may be at most `limits.maxMessageBytes` (16 MiB). A larger one closes the connection with WebSocket status 1009, without an `error` message. Resending the same chapter would fail again, so a client checks the size of each `job.chapter` against `welcome.limits.maxMessageBytes` before sending it, and synthesizes a chapter that is too big itself. Until `hello` succeeds the limit is 4 KiB.
@@ -40,7 +41,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 
 ```json
 {"type":"welcome","server":"abook-voice/0.6.0","protocol":1,"format":"aac","chaptersInFlight":2,
- "limits":{"maxSentenceChars":400,"maxJobSentences":30000,"maxActiveJobs":4,"maxMessageBytes":16777216},
+ "limits":{"maxSentenceChars":400,"maxJobSentences":30000,"maxActiveJobs":4,"maxMessageBytes":16777216,"maxJobsPerHour":30},
  "models":[{"id":"kokoro-v1_0-int8","kind":"kokoro","app":"kokoro","voices":[{"key":"af_heart","name":"Kokoro · Heart","languages":["en-US"],"sampleRate":24000}]}],
  "jobs":[{"jobId":"…","bookId":"…","model":"kokoro-v1_0-int8","voice":"af_heart","status":"queued","done":120,"total":300,"undeliveredChapters":[0,1]}]}
 ```
@@ -49,6 +50,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 | --- | --- |
 | `format` | the format every frame uses (`aac` or `pcm16`) |
 | `chaptersInFlight` | how many chapters the server pushes before it waits for an ack |
+| `limits` | the limits below; `maxJobsPerHour` counts every job the device created in the last hour, cancelled ones included |
 | `models` | only models that are installed and loaded, so `job.open` will accept them; `app` is the ABook short name (`kokoro`, `piper`) when the model has one |
 | `jobs` | the device's jobs that are not cancelled and still have unfinished synthesis or undelivered chapters |
 | `jobs[].model`, `jobs[].app` | the server model id, and its app name while that model is loaded (omitted otherwise) |
@@ -66,7 +68,7 @@ Indexes are 0-based. `chapter` is the chapter's position in the book. `idx` is t
 
 The client may send all of these without waiting for a reply.
 
-- **`jobId`** is chosen by the client and is at most 255 bytes. Use a random UUID: job ids are global on the server, and an id another device already uses gets `error{not_found}`. The client keeps, for each job it submitted, `jobId → (bookId, model app name, voice)` and the full text until `job.accepted`, so it can name the cache folder and re-upload after a reconnect.
+- **`jobId`** is chosen by the client and must be a **random UUID** in canonical form (`8-4-4-4-12` hex digits, either case); anything else gets `error{bad_message}`. The server never changes it: every message and frame echoes it byte for byte. The client keeps, for each job it submitted, `jobId → (bookId, model app name, voice)` and the full text until `job.accepted`, so it can name the cache folder and re-upload after a reconnect.
 - **`model`** is a model `id` from `welcome.models`, or its `app` name (`kokoro`, `piper`) when exactly one loaded model has it. If the model is not loaded the reply is `error{unknown_model}`, and if the voice does not exist the reply is `error{unknown_voice}`. In both cases the job is not created.
 - **`priority`** is `now`, `soon` or `prepare` (the default).
 - **`chapterCount`** must be at least 1. Each `job.chapter` needs `0 ≤ chapter < chapterCount`. A chapter that is never sent counts as empty.
@@ -77,6 +79,7 @@ The client may send all of these without waiting for a reply.
   - A job may have at most `maxJobSentences` sentences in total.
   - A violation gets `error{invalid_job}`, and the whole job is cancelled, which deletes its text. The error names only the chapter and idx, never the text.
 - **Limit on active jobs.** A device may have at most `maxActiveJobs` jobs that are `open` or `queued`. One more gets `error{too_many_jobs}`.
+- **Limit on new jobs.** A device may create at most `maxJobsPerHour` jobs per hour, cancelled ones included. One more gets `error{rate_limited}`; the client retries later. A `job.open` for a job that already exists is not counted.
 
 ### Idempotency
 
@@ -195,10 +198,12 @@ Send it only after **every** file of the chapter is safely stored. Every pushed 
 | `unsupported_format` | yes | `formats` lacks the server's format |
 | `replaced` | yes | the same device connected again |
 | `busy` | yes | too many connections |
+| `revoked` | yes | the device was removed (`abook-voice device remove`); its token no longer works, so the phone pairs again |
 | `internal` | no | a server-side failure (database); retry later |
 | `unknown_model` | no | the model is not loaded |
 | `unknown_voice` | no | the model has no such voice |
 | `too_many_jobs` | no | `maxActiveJobs` reached |
+| `rate_limited` | no | `maxJobsPerHour` reached; nothing was created |
 | `invalid_job` | no | bad indexes, text or limits; the job is cancelled |
 | `not_found` | no | unknown job, or a job of another device |
 | `bad_message` | no | malformed JSON, unknown `type` or bad field values |

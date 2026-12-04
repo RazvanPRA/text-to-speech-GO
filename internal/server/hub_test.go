@@ -61,6 +61,14 @@ func (m *hooked) Synthesize(ctx context.Context, r engine.Request) (engine.Audio
 	return m.Model.Synthesize(ctx, r)
 }
 
+// Job ids are UUIDs (protocol.ValidJobID).
+const (
+	job1  = "6f1c2d3e-4a5b-4c6d-8e7f-000000000001"
+	jobA  = "6f1c2d3e-4a5b-4c6d-8e7f-00000000000a"
+	jobJ  = "6f1c2d3e-4a5b-4c6d-8e7f-0000000000aa"
+	jobJ2 = "6f1c2d3e-4a5b-4c6d-8e7f-0000000000ab"
+)
+
 type hubEnv struct {
 	st   *memstore.Store
 	hub  *Hub
@@ -482,8 +490,8 @@ func TestSubmitPushAckPurges(t *testing.T) {
 	_, tok := e.device(t, "phone")
 	c, _ := e.connect(t, tok)
 	texts := [][]string{{"First sentence.", "Ăsta e al doilea, cu diacritice."}, {"Third one 😀."}}
-	c.submit("job-1", texts...)
-	c.expectAccepted("job-1", 3)
+	c.submit(job1, texts...)
+	c.expectAccepted(job1, 3)
 
 	var side []any
 	got := map[int]gotChapter{}
@@ -507,33 +515,33 @@ func TestSubmitPushAckPurges(t *testing.T) {
 		}
 	}
 	for ch := range texts {
-		c.send(protocol.ChapterAck{JobID: "job-1", Chapter: ch})
+		c.send(protocol.ChapterAck{JobID: job1, Chapter: ch})
 	}
 	waitFor(t, "chapters delivered", func() bool {
-		a, _ := chapterStatus(t, e.st, "job-1", 0)
-		b, _ := chapterStatus(t, e.st, "job-1", 1)
+		a, _ := chapterStatus(t, e.st, job1, 0)
+		b, _ := chapterStatus(t, e.st, job1, 1)
 		return a.Status == store.ChapterDelivered && b.Status == store.ChapterDelivered
 	})
 	for ch := range texts {
-		ss, _ := e.st.ChapterSentences(context.Background(), "job-1", ch)
+		ss, _ := e.st.ChapterSentences(context.Background(), job1, ch)
 		for _, s := range ss {
 			if s.HasText {
 				t.Fatalf("text kept after ack: %d/%d", ch, s.Idx)
 			}
 		}
 	}
-	c.send(protocol.ChapterAck{JobID: "job-1", Chapter: 0}) // duplicate ack: nothing happens
+	c.send(protocol.ChapterAck{JobID: job1, Chapter: 0}) // duplicate ack: nothing happens
 
 	// job.done arrives (it may already be in side).
 	done := false
 	for _, v := range side {
-		if d, ok := v.(protocol.JobDone); ok && d.JobID == "job-1" {
+		if d, ok := v.(protocol.JobDone); ok && d.JobID == job1 {
 			done = true
 		}
 	}
 	for !done {
 		v := c.next(5 * time.Second)
-		if d, ok := v.(protocol.JobDone); ok && d.JobID == "job-1" && d.Status == "done" {
+		if d, ok := v.(protocol.JobDone); ok && d.JobID == job1 && d.Status == "done" {
 			done = true
 		}
 	}
@@ -550,8 +558,8 @@ func TestFlowControlTwoChaptersInFlight(t *testing.T) {
 	e := newHubEnv(t)
 	_, tok := e.device(t, "phone")
 	c, _ := e.connect(t, tok)
-	c.submit("job-1", []string{"a one."}, []string{"b two."}, []string{"c three."}, []string{"d four."})
-	c.expectAccepted("job-1", 4)
+	c.submit(job1, []string{"a one."}, []string{"b two."}, []string{"c three."}, []string{"d four."})
+	c.expectAccepted(job1, 4)
 	waitFor(t, "all chapters ready", func() bool {
 		refs, _ := e.st.UndeliveredChapters(context.Background(), mustDeviceID(t, e, tok))
 		return len(refs) == 4
@@ -561,12 +569,12 @@ func TestFlowControlTwoChaptersInFlight(t *testing.T) {
 	if _, ok := c.chapter(300*time.Millisecond, nil); ok {
 		t.Fatal("a third chapter was pushed before any ack")
 	}
-	c.send(protocol.ChapterAck{JobID: "job-1", Chapter: first.begin.Chapter})
+	c.send(protocol.ChapterAck{JobID: job1, Chapter: first.begin.Chapter})
 	third := c.mustChapter(nil)
 	if _, ok := c.chapter(300*time.Millisecond, nil); ok {
 		t.Fatal("pushed past the window after one ack")
 	}
-	c.send(protocol.ChapterAck{JobID: "job-1", Chapter: second.begin.Chapter})
+	c.send(protocol.ChapterAck{JobID: job1, Chapter: second.begin.Chapter})
 	fourth := c.mustChapter(nil)
 	seen := map[int]bool{first.begin.Chapter: true, second.begin.Chapter: true, third.begin.Chapter: true, fourth.begin.Chapter: true}
 	if len(seen) != 4 {
@@ -587,20 +595,20 @@ func TestResendAfterReconnect(t *testing.T) {
 	e := newHubEnv(t)
 	_, tok := e.device(t, "phone")
 	c, _ := e.connect(t, tok)
-	c.submit("job-1", []string{"one."}, []string{"two."})
-	c.expectAccepted("job-1", 2)
+	c.submit(job1, []string{"one."}, []string{"two."})
+	c.expectAccepted(job1, 2)
 	g := c.mustChapter(nil)
 	c.mustChapter(nil)
-	c.send(protocol.ChapterAck{JobID: "job-1", Chapter: g.begin.Chapter})
+	c.send(protocol.ChapterAck{JobID: job1, Chapter: g.begin.Chapter})
 	waitFor(t, "ack recorded", func() bool {
-		ch, _ := chapterStatus(t, e.st, "job-1", g.begin.Chapter)
+		ch, _ := chapterStatus(t, e.st, job1, g.begin.Chapter)
 		return ch.Status == store.ChapterDelivered
 	})
 	_ = c.ws.Close(websocket.StatusNormalClosure, "bye")
 
 	c2, w := e.connect(t, tok)
 	unacked := 1 - g.begin.Chapter
-	if len(w.Jobs) != 1 || w.Jobs[0].JobID != "job-1" || w.Jobs[0].Status != "done" ||
+	if len(w.Jobs) != 1 || w.Jobs[0].JobID != job1 || w.Jobs[0].Status != "done" ||
 		len(w.Jobs[0].UndeliveredChapters) != 1 || w.Jobs[0].UndeliveredChapters[0] != unacked {
 		t.Fatalf("welcome jobs %+v", w.Jobs)
 	}
@@ -611,7 +619,7 @@ func TestResendAfterReconnect(t *testing.T) {
 	if _, ok := c2.chapter(300*time.Millisecond, nil); ok {
 		t.Fatal("an acked chapter was resent")
 	}
-	c2.send(protocol.ChapterAck{JobID: "job-1", Chapter: unacked})
+	c2.send(protocol.ChapterAck{JobID: job1, Chapter: unacked})
 	waitFor(t, "all delivered", func() bool {
 		refs, _ := e.st.UndeliveredChapters(context.Background(), mustDeviceID(t, e, tok))
 		return len(refs) == 0
@@ -627,8 +635,8 @@ func TestFailedSentencesAndChapters(t *testing.T) {
 	e := newHubEnv(t, failText)
 	_, tok := e.device(t, "phone")
 	c, _ := e.connect(t, tok)
-	c.submit("job-1", []string{"Good one.", "FAIL here."}, []string{"FAIL all."})
-	c.expectAccepted("job-1", 3)
+	c.submit(job1, []string{"Good one.", "FAIL here."}, []string{"FAIL all."})
+	c.expectAccepted(job1, 3)
 	got := map[int]gotChapter{}
 	for range 2 {
 		g := c.mustChapter(nil)
@@ -643,9 +651,9 @@ func TestFailedSentencesAndChapters(t *testing.T) {
 	if failed.end.Status != protocol.ChapterFailed || len(failed.frames) != 0 || len(failed.errs) != 1 || failed.end.Failed != 1 {
 		t.Fatalf("failed chapter %+v", failed)
 	}
-	c.send(protocol.ChapterAck{JobID: "job-1", Chapter: 1})
+	c.send(protocol.ChapterAck{JobID: job1, Chapter: 1})
 	waitFor(t, "failed chapter acked", func() bool {
-		ch, _ := chapterStatus(t, e.st, "job-1", 1)
+		ch, _ := chapterStatus(t, e.st, job1, 1)
 		return ch.Status == store.ChapterFailed && ch.DeliveredAt != nil
 	})
 }
@@ -655,22 +663,22 @@ func TestOwnershipAndUnknownJobs(t *testing.T) {
 	_, tokA := e.device(t, "a")
 	_, tokB := e.device(t, "b")
 	a, _ := e.connect(t, tokA)
-	a.submit("job-a", []string{"mine."})
-	a.expectAccepted("job-a", 1)
+	a.submit(jobA, []string{"mine."})
+	a.expectAccepted(jobA, 1)
 	a.mustChapter(nil)
 
 	b, _ := e.connect(t, tokB)
-	b.send(protocol.ChapterAck{JobID: "job-a", Chapter: 0})
+	b.send(protocol.ChapterAck{JobID: jobA, Chapter: 0})
 	b.expectError(protocol.CodeNotFound)
-	b.send(protocol.JobCancel{JobID: "job-a"})
+	b.send(protocol.JobCancel{JobID: jobA})
 	b.expectError(protocol.CodeNotFound)
-	b.send(protocol.JobPriority{JobID: "job-a", Chapter: 0, Priority: "now"})
+	b.send(protocol.JobPriority{JobID: jobA, Chapter: 0, Priority: "now"})
 	b.expectError(protocol.CodeNotFound)
-	b.submit("job-a", []string{"steal."})
+	b.submit(jobA, []string{"steal."})
 	b.expectError(protocol.CodeNotFound)
 
-	ch, _ := chapterStatus(t, e.st, "job-a", 0)
-	j, _ := e.st.GetJob(context.Background(), "job-a")
+	ch, _ := chapterStatus(t, e.st, jobA, 0)
+	j, _ := e.st.GetJob(context.Background(), jobA)
 	if ch.Status != store.ChapterReady || j.Status == store.JobCancelled {
 		t.Fatalf("device b changed device a's job: %+v %+v", ch, j)
 	}
@@ -680,7 +688,7 @@ func TestJobOpenRefusals(t *testing.T) {
 	e := newHubEnv(t, func(l *config.Limits, _ *config.Server, _ *hooked) { l.MaxActiveJobs = 1 })
 	_, tok := e.device(t, "phone")
 	c, _ := e.connect(t, tok)
-	open := protocol.JobOpen{JobID: "j", BookID: "b", Model: "xtts", Voice: "", Lang: "en-US", ChapterCount: 1}
+	open := protocol.JobOpen{JobID: jobJ, BookID: "b", Model: "xtts", Voice: "", Lang: "en-US", ChapterCount: 1}
 	c.send(open)
 	c.expectError(protocol.CodeUnknownModel)
 	open.Model, open.Voice = "fake", "nobody"
@@ -692,16 +700,16 @@ func TestJobOpenRefusals(t *testing.T) {
 	open.ChapterCount, open.Priority = 1, "urgent"
 	c.send(open)
 	c.expectError(protocol.CodeBadMessage)
-	if _, err := e.st.GetJob(context.Background(), "j"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := e.st.GetJob(context.Background(), jobJ); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("a refused job was created: %v", err)
 	}
 	// The model's id works as well as its app name, and the first job counts.
 	open.Model, open.Priority = "fake-model", ""
 	c.send(open)
-	open.JobID = "j2"
+	open.JobID = jobJ2
 	c.send(open)
 	c.expectError(protocol.CodeTooManyJobs)
-	j, err := e.st.GetJob(context.Background(), "j")
+	j, err := e.st.GetJob(context.Background(), jobJ)
 	if err != nil || j.Model != "fake-model" || j.Voice != "fake-b" || j.Priority != store.PriorityPrepare {
 		t.Fatalf("job %+v %v", j, err)
 	}
@@ -710,17 +718,17 @@ func TestJobOpenRefusals(t *testing.T) {
 func TestInvalidChapterCancelsJob(t *testing.T) {
 	cases := map[string]func(c *wsClient){
 		"gap": func(c *wsClient) {
-			c.send(protocol.JobChapter{JobID: "j", Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: "a."}, {Idx: 2, Text: "b."}}})
+			c.send(protocol.JobChapter{JobID: jobJ, Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: "a."}, {Idx: 2, Text: "b."}}})
 		},
 		"chapter out of range": func(c *wsClient) {
-			c.send(protocol.JobChapter{JobID: "j", Chapter: 2, Sentences: []protocol.Sentence{{Idx: 0, Text: "a."}}})
+			c.send(protocol.JobChapter{JobID: jobJ, Chapter: 2, Sentences: []protocol.Sentence{{Idx: 0, Text: "a."}}})
 		},
 		"too long": func(c *wsClient) {
-			c.send(protocol.JobChapter{JobID: "j", Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: strings.Repeat("x", 401)}}})
+			c.send(protocol.JobChapter{JobID: jobJ, Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: strings.Repeat("x", 401)}}})
 		},
 		"too many sentences": func(c *wsClient) {
-			c.send(protocol.JobChapter{JobID: "j", Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: "a."}, {Idx: 1, Text: "b."}}})
-			c.send(protocol.JobChapter{JobID: "j", Chapter: 1, Sentences: []protocol.Sentence{{Idx: 0, Text: "c."}, {Idx: 1, Text: "d."}}})
+			c.send(protocol.JobChapter{JobID: jobJ, Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: "a."}, {Idx: 1, Text: "b."}}})
+			c.send(protocol.JobChapter{JobID: jobJ, Chapter: 1, Sentences: []protocol.Sentence{{Idx: 0, Text: "c."}, {Idx: 1, Text: "d."}}})
 		},
 	}
 	for name, send := range cases {
@@ -728,13 +736,13 @@ func TestInvalidChapterCancelsJob(t *testing.T) {
 			e := newHubEnv(t, func(l *config.Limits, _ *config.Server, _ *hooked) { l.MaxJobSentences = 3 })
 			_, tok := e.device(t, "phone")
 			c, _ := e.connect(t, tok)
-			c.send(protocol.JobOpen{JobID: "j", BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 2})
+			c.send(protocol.JobOpen{JobID: jobJ, BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 2})
 			send(c)
 			er := c.expectError(protocol.CodeInvalidJob)
-			if er.JobID != "j" || strings.Contains(er.Message, "xxx") {
+			if er.JobID != jobJ || strings.Contains(er.Message, "xxx") {
 				t.Fatalf("error %+v", er)
 			}
-			j, err := e.st.GetJob(context.Background(), "j")
+			j, err := e.st.GetJob(context.Background(), jobJ)
 			if err != nil || j.Status != store.JobCancelled {
 				t.Fatalf("job %+v %v", j, err)
 			}
@@ -747,10 +755,10 @@ func TestIdempotentResubmitAfterReconnect(t *testing.T) {
 	_, tok := e.device(t, "phone")
 	c, _ := e.connect(t, tok)
 	// The first connection dies mid-upload.
-	c.send(protocol.JobOpen{JobID: "j", BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 2})
-	c.send(protocol.JobChapter{JobID: "j", Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: "one."}}})
+	c.send(protocol.JobOpen{JobID: jobJ, BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 2})
+	c.send(protocol.JobChapter{JobID: jobJ, Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: "one."}}})
 	waitFor(t, "chapter stored", func() bool {
-		ss, _ := e.st.ChapterSentences(context.Background(), "j", 0)
+		ss, _ := e.st.ChapterSentences(context.Background(), jobJ, 0)
 		return len(ss) == 1
 	})
 	_ = c.ws.Close(websocket.StatusNormalClosure, "lost")
@@ -759,11 +767,11 @@ func TestIdempotentResubmitAfterReconnect(t *testing.T) {
 	if len(w.Jobs) != 1 || w.Jobs[0].Status != "open" {
 		t.Fatalf("welcome %+v", w.Jobs)
 	}
-	c2.submit("j", []string{"one."}, []string{"two."})
-	c2.expectAccepted("j", 2)
-	c2.submit("j", []string{"one."}, []string{"two."}) // after close: answered, not duplicated
-	c2.expectAccepted("j", 2)
-	j, _ := e.st.GetJob(context.Background(), "j")
+	c2.submit(jobJ, []string{"one."}, []string{"two."})
+	c2.expectAccepted(jobJ, 2)
+	c2.submit(jobJ, []string{"one."}, []string{"two."}) // after close: answered, not duplicated
+	c2.expectAccepted(jobJ, 2)
+	j, _ := e.st.GetJob(context.Background(), jobJ)
 	if j.Total != 2 {
 		t.Fatalf("total %d", j.Total)
 	}
@@ -773,8 +781,8 @@ func TestEmptyJobIsDoneAtOnce(t *testing.T) {
 	e := newHubEnv(t)
 	_, tok := e.device(t, "phone")
 	c, _ := e.connect(t, tok)
-	c.submit("j", []string{})
-	c.expectAccepted("j", 0)
+	c.submit(jobJ, []string{})
+	c.expectAccepted(jobJ, 0)
 	var side []any
 	g := c.mustChapter(&side)
 	if g.begin.Sentences != 0 || g.end.Status != protocol.ChapterReady {
@@ -782,7 +790,7 @@ func TestEmptyJobIsDoneAtOnce(t *testing.T) {
 	}
 	for {
 		if len(side) > 0 {
-			if d, ok := side[0].(protocol.JobDone); ok && d.JobID == "j" {
+			if d, ok := side[0].(protocol.JobDone); ok && d.JobID == jobJ {
 				return
 			}
 			side = side[1:]
@@ -809,12 +817,12 @@ func TestCancelStopsPush(t *testing.T) {
 	t.Cleanup(func() { close(gate) })
 	_, tok := e.device(t, "phone")
 	c, _ := e.connect(t, tok)
-	c.submit("j", []string{"fast."}, []string{"slow one."})
-	c.expectAccepted("j", 2)
+	c.submit(jobJ, []string{"fast."}, []string{"slow one."})
+	c.expectAccepted(jobJ, 2)
 	c.mustChapter(nil)
-	c.send(protocol.JobCancel{JobID: "j"})
+	c.send(protocol.JobCancel{JobID: jobJ})
 	waitFor(t, "cancelled", func() bool {
-		j, _ := e.st.GetJob(context.Background(), "j")
+		j, _ := e.st.GetJob(context.Background(), jobJ)
 		return j.Status == store.JobCancelled
 	})
 	if _, ok := c.chapter(300*time.Millisecond, nil); ok {
@@ -826,15 +834,15 @@ func TestPriorityMessage(t *testing.T) {
 	e := newHubEnv(t)
 	_, tok := e.device(t, "phone")
 	c, _ := e.connect(t, tok)
-	c.send(protocol.JobOpen{JobID: "j", BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 2})
-	c.send(protocol.JobChapter{JobID: "j", Chapter: 1, Sentences: []protocol.Sentence{{Idx: 0, Text: "x."}}})
-	c.send(protocol.JobPriority{JobID: "j", Chapter: 1, Priority: "later"})
+	c.send(protocol.JobOpen{JobID: jobJ, BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 2})
+	c.send(protocol.JobChapter{JobID: jobJ, Chapter: 1, Sentences: []protocol.Sentence{{Idx: 0, Text: "x."}}})
+	c.send(protocol.JobPriority{JobID: jobJ, Chapter: 1, Priority: "later"})
 	c.expectError(protocol.CodeBadMessage)
-	c.send(protocol.JobPriority{JobID: "j", Chapter: 0, Priority: "now"}) // chapter 0 was never sent
+	c.send(protocol.JobPriority{JobID: jobJ, Chapter: 0, Priority: "now"}) // chapter 0 was never sent
 	c.expectError(protocol.CodeNotFound)
-	c.send(protocol.JobPriority{JobID: "j", Chapter: 1, Priority: "now"})
+	c.send(protocol.JobPriority{JobID: jobJ, Chapter: 1, Priority: "now"})
 	waitFor(t, "boost", func() bool {
-		ch, _ := chapterStatus(t, e.st, "j", 1)
+		ch, _ := chapterStatus(t, e.st, jobJ, 1)
 		return ch.Boost != nil && *ch.Boost == store.PriorityNow
 	})
 }
@@ -847,8 +855,8 @@ func TestProgressIsThrottled(t *testing.T) {
 	for i := range texts {
 		texts[i] = fmt.Sprintf("Sentence %d.", i)
 	}
-	c.submit("j", texts)
-	c.expectAccepted("j", 30)
+	c.submit(jobJ, texts)
+	c.expectAccepted(jobJ, 30)
 	var side []any
 	c.mustChapter(&side)
 	waitFor(t, "progress", func() bool {
@@ -866,7 +874,7 @@ func TestProgressIsThrottled(t *testing.T) {
 	for _, v := range side {
 		if p, ok := v.(protocol.JobProgress); ok {
 			n++
-			if p.Total != 30 || p.ChapterTotal != 30 || p.JobID != "j" {
+			if p.Total != 30 || p.ChapterTotal != 30 || p.JobID != jobJ {
 				t.Fatalf("progress %+v", p)
 			}
 		}
@@ -928,23 +936,23 @@ func TestSentenceLimitSurvivesResendAndReconnect(t *testing.T) {
 	e := newHubEnv(t, func(l *config.Limits, _ *config.Server, _ *hooked) { l.MaxJobSentences = 3 })
 	_, tok := e.device(t, "phone")
 	c, _ := e.connect(t, tok)
-	c.send(protocol.JobOpen{JobID: "j", BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 3})
-	c.send(protocol.JobChapter{JobID: "j", Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: "a."}}})
+	c.send(protocol.JobOpen{JobID: jobJ, BookID: "b", Model: "fake", Voice: "fake-a", ChapterCount: 3})
+	c.send(protocol.JobChapter{JobID: jobJ, Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: "a."}}})
 	// A resend of chapter 0 with more sentences is ignored, not stored.
-	c.send(protocol.JobChapter{JobID: "j", Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: "a."}, {Idx: 1, Text: "b."}, {Idx: 2, Text: "c."}, {Idx: 3, Text: "d."}}})
-	c.send(protocol.JobChapter{JobID: "j", Chapter: 1, Sentences: []protocol.Sentence{{Idx: 0, Text: "e."}}})
+	c.send(protocol.JobChapter{JobID: jobJ, Chapter: 0, Sentences: []protocol.Sentence{{Idx: 0, Text: "a."}, {Idx: 1, Text: "b."}, {Idx: 2, Text: "c."}, {Idx: 3, Text: "d."}}})
+	c.send(protocol.JobChapter{JobID: jobJ, Chapter: 1, Sentences: []protocol.Sentence{{Idx: 0, Text: "e."}}})
 	waitFor(t, "two chapters", func() bool {
-		chs, _ := e.st.ListChapters(context.Background(), "j")
+		chs, _ := e.st.ListChapters(context.Background(), jobJ)
 		return len(chs) == 2
 	})
-	chs, _ := e.st.ListChapters(context.Background(), "j")
+	chs, _ := e.st.ListChapters(context.Background(), jobJ)
 	if chs[0].SentenceCount != 1 {
 		t.Fatalf("resend grew chapter 0: %+v", chs[0])
 	}
 	_ = c.ws.Close(websocket.StatusNormalClosure, "reconnect")
 	// A new connection does not reset the count: 2 stored + 2 > 3.
 	c2, _ := e.connect(t, tok)
-	c2.send(protocol.JobChapter{JobID: "j", Chapter: 2, Sentences: []protocol.Sentence{{Idx: 0, Text: "f."}, {Idx: 1, Text: "g."}}})
+	c2.send(protocol.JobChapter{JobID: jobJ, Chapter: 2, Sentences: []protocol.Sentence{{Idx: 0, Text: "f."}, {Idx: 1, Text: "g."}}})
 	c2.expectError(protocol.CodeInvalidJob)
 }
 
@@ -978,14 +986,14 @@ func TestAckAndIDBounds(t *testing.T) {
 	e := newHubEnv(t)
 	_, tok := e.device(t, "phone")
 	c, _ := e.connect(t, tok)
-	c.submit("j", []string{"one."})
-	c.expectAccepted("j", 1)
+	c.submit(jobJ, []string{"one."})
+	c.expectAccepted(jobJ, 1)
 	c.mustChapter(nil)
-	c.send(protocol.ChapterAck{JobID: "j", Chapter: 4294967296}) // would wrap to 0 as int32
+	c.send(protocol.ChapterAck{JobID: jobJ, Chapter: 4294967296}) // would wrap to 0 as int32
 	c.expectError(protocol.CodeNotFound)
-	c.send(protocol.JobPriority{JobID: "j", Chapter: -1, Priority: "now"})
+	c.send(protocol.JobPriority{JobID: jobJ, Chapter: -1, Priority: "now"})
 	c.expectError(protocol.CodeNotFound)
-	if ch, _ := chapterStatus(t, e.st, "j", 0); ch.Status != store.ChapterReady {
+	if ch, _ := chapterStatus(t, e.st, jobJ, 0); ch.Status != store.ChapterReady {
 		t.Fatalf("out-of-range ack changed chapter 0: %s", ch.Status)
 	}
 	c.send(protocol.JobCancel{JobID: "bad\x00id"})
@@ -999,9 +1007,9 @@ func TestJobRoutesDroppedOnDisconnect(t *testing.T) {
 	e := newHubEnv(t)
 	_, tok := e.device(t, "phone")
 	c, _ := e.connect(t, tok)
-	c.submit("j", []string{"one."})
-	c.expectAccepted("j", 1)
-	c.send(protocol.JobCancel{JobID: "j2"})
+	c.submit(jobJ, []string{"one."})
+	c.expectAccepted(jobJ, 1)
+	c.send(protocol.JobCancel{JobID: jobJ2})
 	c.expectError(protocol.CodeNotFound)
 	_ = c.ws.Close(websocket.StatusNormalClosure, "bye")
 	waitFor(t, "routes dropped", func() bool {

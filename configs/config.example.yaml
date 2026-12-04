@@ -25,6 +25,7 @@ limits:
   maxConnections: 4
   chaptersInFlight: 2         # chapters pushed before the phone must ack (ABV_CHAPTERS_IN_FLIGHT)
   maxActiveJobs: 4            # open + queued jobs per device (ABV_MAX_ACTIVE_JOBS)
+  maxJobsPerHour: 30          # jobs a device may create per hour, cancelled ones included (ABV_MAX_JOBS_PER_HOUR)
   maxMessageBytes: 16777216   # one WebSocket message, i.e. one chapter (ABV_MAX_MESSAGE_BYTES)
   ipRate: 1                   # per client IP: /v1 requests and /v1/ws upgrades per second (ABV_IP_RATE)
   ipBurst: 20                 # per client IP: requests allowed at once (ABV_IP_BURST)
