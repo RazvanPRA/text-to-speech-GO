@@ -10,7 +10,7 @@ A Go TTS server that runs locally in Docker, with PostgreSQL. It pushes generate
 - `.gitattributes` forces LF.
 
 ## Running things
-- No Go, gcc or Python toolchain is used on the host: **everything runs through Docker** via `./dev.sh <cmd>` (`check`, `test`, `lint`, `up`, `down`, `logs`, `psql`, `health`, `e2e`, `device`, `client`). `make <cmd>` is a thin wrapper for Linux CI; `make` is not installed on the Windows PC.
+- No Go, gcc or Python toolchain is used on the host: **everything runs through Docker** via `./dev.sh <cmd>` (`check`, `test`, `lint`, `up`, `down`, `logs`, `psql`, `health`, `e2e`, `pair`, `device`, `client`, `firewall`). `make <cmd>` is a thin wrapper for Linux CI; `make` is not installed on the Windows PC.
 - The `fake` engine (`internal/engine/fake`) is used for every test that doesn't need a real model.
 
 ## Code rules

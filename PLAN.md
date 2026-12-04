@@ -234,6 +234,27 @@ data    []byte
 - TLS is optional: a self-signed certificate, with its fingerprint pinned on the phone at pairing. The default on the LAN is `ws://`, with a `network_security_config` that allows cleartext traffic to private IPs only.
 - **Discovery:** through the pairing QR code (`HOST_LAN_IP`). mDNS `_abook-voice._tcp` is optional and only for a native, non-Docker run.
 
+**As built in S7 (2026-12-04; details in `docs/security.md`, the contract in `docs/protocol.md`):**
+- **Pairing.**
+  - `abook-voice pair` (`./dev.sh pair`) stores a 6-digit code (hashed) in `pairings`, valid for 5 minutes and usable once. It prints the code and a terminal QR code of `abook://voice-server?host=…&port=…&code=…`, then waits until the code is used, expires or Ctrl-C.
+  - The phone sends `POST /v1/pair {code, name}` and gets `{token, deviceId, server, protocol}`.
+  - Only one code exists at a time. After 5 wrong codes in total it is burned. `-json` serves scripts and e2e.
+  - `device add` stays for development.
+- **Revocation.** `DeleteDevice` sends `NOTIFY abv_devices` in its transaction. Every serve process runs a lock-free listener (it retries until connected) that calls `Hub.RecheckDevices`. The per-connection sweep (5 s) is the fallback. A removed device gets `error{revoked}` (close 1008). In practice it is dropped in about 0.1 s.
+- **Edge guards** (`internal/netguard`, `internal/ratelimit`):
+  - **Private addresses only:** anything else gets 403 `forbidden` (`server.allowPublicClients` turns this off).
+  - **Per-IP token bucket** on `/v1/*` and upgrades (20 burst, 1/s; IPv6 per /64), 429 with `Retry-After`. A valid Bearer token passes an empty bucket, because behind Docker's NAT all clients share one bucket. Clients send it on the upgrade too.
+  - **Pairing** has its own bucket of 5 per minute.
+- **Job quota.** `CreateJob` locks the device row and checks `maxActiveJobs` and `maxJobsPerHour` (30, cancelled jobs included) in the same transaction. The answers are `too_many_jobs` and a new per-job `rate_limited`.
+- **Job ids** must be canonical UUIDs (`bad_message` otherwise), so a `not_found` for another device's job reveals nothing. The ABK2 golden now carries a UUID.
+- **Smaller changes:**
+  - `client -token-file` (it wins over `ABV_TOKEN`, which wins over `-token`; `-token` prints a warning).
+  - `scripts/firewall.ps1` (`./dev.sh firewall`) adds a Private-profile, local-subnet rule and only reports other rules.
+  - compose publishes on `127.0.0.1` when `PUBLISH_ADDR` is unset.
+  - `/healthz` shows `error` instead of the error detail.
+  - Device names refuse control and bidi characters.
+- **"Done when"** is covered by tests: a wrong token (WS and HTTP), a missing, oversized or garbage hello, every limit (pending sockets, `busy`, per-IP 429, the pair 429, the 5-try burn, `too_many_jobs` under an 8-way race in both stores, `rate_limited`), a public IP refused, and a cross-process kick through real Postgres (`TestDeviceRemoveKicksLiveConnectionThroughNotify`). `./dev.sh e2e` now pairs through `/v1/pair`, uses `-token-file`, and checks that the token is refused after `device remove`.
+
 ## 6. Milestones
 
 Each milestone has **its own branch** (`s<N>-<name>`). Each step ends with a green `./dev.sh check` (run in Docker: `go vet`, `golangci-lint`, `go test -race ./...`) and its own commit.
@@ -252,7 +273,7 @@ Each milestone has **its own branch** (`s<N>-<name>`). Each step ends with a gre
 | **S9 GPU + bench** | `s9-gpu` | `Dockerfile.gpu`, `gpu` profile, `bench`, `docs/bench.md` | RTF table for the RTX 4050 |
 | **S10 Ops** | `s10-ops` | backup and restore, JSON logs, monitoring profile, README | a fresh install following the README works |
 
-**Progress (2026-12-04):** S0–S6 are done on stacked branches (`s0-foundation` → … → `s5-queue` → `s6-protocol`). None is merged into `main` yet. S6 is described in §4 "As built in S6". S5's "done when" is checked two ways:
+**Progress (2026-12-04):** S0–S7 are done on stacked branches (`s0-foundation` → … → `s6-protocol` → `s7-security`). None is merged into `main` yet. S6 is described in §4 "As built in S6", S7 in §5 "As built in S7". S5's "done when" is checked two ways:
 - by `TestCrashMidJobThenRestartFinishesWithoutDuplicates`;
 - by hand on the compose stack: 3,000 sentences, `docker compose kill` at 72, then a restart. The job finished at 3000/3000 with 3,001 attempts, so only the interrupted sentence ran twice.
 
@@ -267,16 +288,12 @@ Still open from earlier milestones: the parity test against real phone audio (S3
 
 `security-reviewer` and `contract-auditor` ran, and their server-side findings were fixed in step 6.
 
-**Carried into S7** (from the S6 security review):
-- **Pairing.** Code/QR pairing on top of `internal/auth` (`device add` stays for development).
-- **Revocation.** A removed device keeps its open WebSocket until it disconnects. Add `Hub.Kick(deviceID)` and call it from revocation; that needs a cross-process signal, because `device remove` runs in another process.
-- **Rate limiting.**
-  - Per IP for `hello` and HTTP.
-  - Per device for job creation: open then cancel loops create jobs rows without bound until the 30-day purge.
-- **Private IPs.** Check the client address (a second line of defence behind Docker's NAT).
-- **Active-jobs race.** `CountActiveJobs` and `CreateJob` are not atomic, so two connections of the same device during a replace can reach `maxActiveJobs+1`. Count inside the insert transaction.
-- **Job ids are global.** An id another device uses answers `not_found`, which reveals that it exists. Either key jobs by `(device_id, id)` or require UUIDs.
-- **Token on the command line.** `client -token` shows in `ps`. `ABV_TOKEN` is preferred, and a `-token-file` option is still to add.
+**S7 is done** on `s7-security` (from `s6-protocol`, 7 commits, not pushed). Every S6 carry-over is handled; see §5 "As built in S7". Owner decisions (2026-12-04): UUID job ids instead of per-device keys; codes last 5 minutes and burn after 5 failures; revocation through NOTIFY plus the sweep; TLS deferred. `security-reviewer` found 1 medium (a shared NAT bucket starving the phone) and 7 low issues. `contract-auditor` found 11 doc or code gaps. All were fixed in step 6.
+
+**Carried into S8+:**
+- **TLS (S10).** A self-signed certificate, with its fingerprint in the pairing QR code (`fp=…`) and pinned by the phone. Until then the token travels in cleartext on the LAN.
+- **Pairing can be delayed by a hostile LAN host.** It can burn codes or empty the pair bucket. It cannot pair. Accepted.
+- **A WS `rate_limited` has no `retryAfter` field.** The window is at most an hour. Add the field if the phone needs it.
 
 **For ABook M12** (from the S6 contract audit; app side):
 - `AudioCache` needs something like `storeEncoded(bookId, key, bytes, ms)`. It must write through `.part`, update the in-memory index and `totalBytes`, run `makeRoom`, and delete other `<sha1>_*.m4a` of the same text.
@@ -284,6 +301,28 @@ Still open from earlier milestones: the parity test against real phone audio (S3
 - The phone sends `formats:["aac"]`. It checks `welcome.limits` (sentence length, sentences per job, `maxMessageBytes` per chapter) before submitting, and falls back to local synthesis when they don't fit. A book with more than 30k sentences needs several jobs.
 - `splitLongSentence`'s hard cut can split a surrogate pair. Make it pair-safe, because a lone surrogate changes the SHA-1.
 - OkHttp: pace sends by `queueSize()` (its 16 MiB queue), and disable permessage-deflate or accept that it is not negotiated.
+
+**For ABook M11–M13** (from the S7 contract audit; app side):
+- **M11:**
+  - The release build removes `INTERNET` (`android/app/src/release/AndroidManifest.xml`), and release blocks cleartext. Both change on purpose.
+  - A network-security config cannot express IP ranges, so allow cleartext and enforce private hosts in code (mirror `netguard.Allowed`).
+- **Deep link `abook://voice-server`:**
+  - Add a `voice-server` route in `linking.ts`. `usePendingLink` already keeps a link that arrives during bootstrap.
+  - Show the host and ask the user to confirm: the filter is BROWSABLE, so any web page can fire the link.
+  - Refuse a non-private host, and bracket an IPv6 host.
+  - Keep `code` as a string matching `^[0-9]{6}$`.
+  - Never log the URL, and clear the route params after use.
+- **Pairing:**
+  - Send `POST /v1/pair` with a name of at most 100 code points.
+  - Keep the token in private storage only.
+  - On 401 `invalid_code`, ask for a new code. On 429, obey `Retry-After`.
+- **Connection:**
+  - Send `Authorization: Bearer` on the upgrade as well as in `hello`.
+  - `unauthorized`, `revoked` and HTTP 401 mean "drop the token and pair again".
+  - Branch on the close code and reason (the table in `docs/protocol.md`).
+- **Job ids:**
+  - Make them with `UUID.randomUUID()` and key the job map by the exact string.
+  - After a refused `job.open`, ignore the `not_found` replies to the pipelined chapters and retry later with the same id.
 
 The ABook side has its own milestones, tracked in the app repo: **M11** LAN network foundation, **M12** Kotlin remote voice client, **M13** settings and pairing UI, **M14** preparation through the server with a local fallback.
 
