@@ -57,12 +57,14 @@ internal/engine/fake/     test engine (a sine wave, length proportional to the t
 internal/models/          YAML manifest, fetch, SHA-256 check, model directory
 internal/audio/           float32 ↔ PCM16, resampling, WAV, (later FLAC/Opus), normalization
 internal/scheduler/       Postgres-backed queue workers, priorities, retries, cancel (asks internal/engine for a model instance)
-internal/cache/           content-addressed disk cache with an LRU cap
+internal/audiostore/      content-addressed audio files indexed in audio_cache (built in S4; replaces "internal/cache")
+internal/purge/           daily clean-up: leftover text, idle jobs, audio cache LRU cap, temp files
+internal/keylock/         per-key locks shared by audiostore and purge
 internal/protocol/        JSON messages + binary frames, versioned (v1)
 internal/server/          WebSocket /v1/ws, HTTP /v1/*, /healthz, /metrics
 internal/auth/            pairing (code/QR), token, constant-time comparison
 internal/discovery/       (optional, native run only) mDNS announcement _abook-voice._tcp
-internal/db/              pgx pool, goose migrations, sqlc queries
+internal/db/              pgx pool, goose migrations, sqlc queries, LISTEN/NOTIFY listener + scheduler lock
 internal/store/           JobStore, CacheStore, DeviceStore (Postgres + in-memory fakes)
 proto/engine.proto        the sidecar contract
 sidecars/python/          adapter skeleton + an example (XTTS or F5-TTS)
@@ -131,6 +133,21 @@ The voice keys and `sid`s are the ones in ABook's `NeuralModels.kt`, so the audi
 - `job.cancel` removes everything that hasn't started from the queue. Whatever is already running finishes, but isn't sent.
 - **Flow control** is per chapter: at most `chaptersInFlight` (2) chapters are pushed to a device before it sends `chapter.ack`. This keeps the phone's memory in check.
 - The server cache is checked before synthesis: a hit is sent at once.
+
+**As built in S5 (2026-12-04; details in `docs/queue.md`):**
+- The unit of work is one sentence. It is claimed in a short transaction (`FOR UPDATE SKIP LOCKED`) and synthesized outside any transaction, so `job.cancel` never waits on a worker. The claim ranks chapters first (`coalesce(chapter boost, job priority)`, oldest job, chapter), then takes the lowest pending sentence. On a 30k-sentence job a claim takes about 1.4 ms and a completion about 2.5 ms.
+- Priority applies per chapter: `job.priority` from the phone becomes a chapter **boost**. There is no per-sentence `now`.
+- Each registered model gets as many workers as it has `instances`, and they only claim that model's jobs.
+- **Fencing by `attempts`:** complete, retry, fail and release apply only to the current claim, so a cancelled job, a recovered claim or a stale worker records nothing.
+- Completions of a job are serialized on the job row. A chapter settles exactly once, as `ready`, or as `failed` when none of its sentences succeeded. A job becomes `done` when no work is left. An empty chapter is ready at close, and an empty job is done at close.
+- **Retries:**
+  - Permanent errors fail at once: `unknown_voice`, `empty_text`, `unknown_model`, `no_text`.
+  - Other errors retry with a delay of `retryBase·2^(n-1)`, up to `queue.maxAttempts` (3).
+  - A sentence that fails for good loses its text at once.
+- **Restart:** `RecoverClaims` puts orphaned claims back in the queue, or fails them as `crashed` once they have used all their attempts. A graceful stop hands the claim back without counting the attempt.
+- Only one server runs the workers on a database. It holds an advisory lock on the LISTEN connection until every worker has stopped, and it stops claiming while that lock is lost.
+- **Events for the S6 hub:** `scheduler.Observer` has `SentenceDone` (with `rtf`, `cached` and per-chapter and per-job counts), `SentenceFailed`, `ChapterSettled` and `JobFinished`. Each call is isolated against panics.
+- **Retention (daily purge):** a `queued` job idle for `jobRetention` (30 days) is cancelled and its text purged. A `ready` chapter never acked within that time loses its text but keeps its audio, so a late ack still works.
 
 ## 4. Protocol (v1)
 
@@ -215,6 +232,19 @@ Each milestone has **its own branch** (`s<N>-<name>`). Each step ends with a gre
 | **S9 GPU + bench** | `s9-gpu` | `Dockerfile.gpu`, `gpu` profile, `bench`, `docs/bench.md` | RTF table for the RTX 4050 |
 | **S10 Ops** | `s10-ops` | backup and restore, JSON logs, monitoring profile, README | a fresh install following the README works |
 
+**Progress (2026-12-04):** S0–S5 are done on stacked branches (`s0-foundation` → … → `s4-audio` → `s5-queue`). None is merged into `main` yet. S5's "done when" is checked two ways:
+- by `TestCrashMidJobThenRestartFinishesWithoutDuplicates`;
+- by hand on the compose stack: 3,000 sentences, `docker compose kill` at 72, then a restart. The job finished at 3000/3000 with 3,001 attempts, so only the interrupted sentence ran twice.
+
+Still open from earlier milestones: the parity test against real phone audio (S3, no phone was attached).
+
+**Carried into S6** (found in S5):
+- `job.open` must refuse a model that is not registered (installed and loaded), not only check its manifest. Otherwise the job waits until the 30-day expiry.
+- Cap open and queued jobs per device. The claim cost grows with the size of the backlog.
+- The workers store one format (`audio.format`, default `aac`). A phone that only accepts `pcm16` needs a second encoding at push time, or a per-job format in the cache key.
+- Throttle `job.progress` from `Observer.SentenceDone`. Send `sentence.error` for failed sentences. Decide what the phone does with a `failed` chapter (it falls back to local synthesis).
+- `abook-voice queue submit|status|cancel` (dev tool, direct DB) remains until the `client` CLI replaces it.
+
 The ABook side has its own milestones, tracked in the app repo: **M11** LAN network foundation, **M12** Kotlin remote voice client, **M13** settings and pairing UI, **M14** preparation through the server with a local fallback.
 
 *Original milestone table, kept for reference:*
@@ -247,6 +277,8 @@ This part is done in `ABook`, after S6. The notes below are for the M10 plan the
 
 - **GPU from Go.** The prebuilt sherpa-onnx-go libraries are CPU only. CUDA needs a custom sherpa-onnx build and cgo linking. Checked in S9 (`Dockerfile.gpu`); on CPU, a PC with 8+ cores still clearly beats the phone.
 - **cgo on Windows** is avoided: builds run in a Linux Docker image.
+- **Kokoro speed on CPU (S3 finding).** Kokoro v1.0 int8 in Docker on this PC has a warm RTF of about 1.15, no better than the phone's 1.2, at 1–8 threads (Piper: 0.07). The speed-up has to come from S9: parallel instances (more workers through the S5 queue), the fp32 model (which breaks int8 parity with the phone) or the RTX 4050. Decide with the owner before S9.
+- **A native crash** (a segfault in cgo cannot be recovered) uses up one attempt for every sentence in flight, not only the one that caused it. After `maxAttempts` crashes in a row, they fail as `crashed`. The fix is to claim one sentence at a time after a recovery, if this happens in practice.
 - **Model licences.** XTTS-v2 is under the CPML (non-commercial), and espeak-ng is GPL-3. The licence lives in the manifest, and `models list` shows it.
 - **Parity.** Kokoro on the PC may sound very slightly different from Kokoro on the phone. If the difference is audible, the server's audio must go into a separate folder.
 - **Wi-Fi and Doze on the phone.** The connection can drop in the background. Chapter-level resume (unacked chapters are resent, §0/§4) covers it, and `PrepareService` already runs a foreground service.
